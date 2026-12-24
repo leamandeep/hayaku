@@ -1,0 +1,12 @@
+# Hayaku workspace — single source of truth for this workspace.
+# Layers can be rasters (GeoTIFF/COG, local or URL) or vectors (.gpkg/.geojson/.shp).
+# Groups nest child layers with [[layers.layers]].
+
+[[layers]]
+name = "eox"
+source = "https://raw.githubusercontent.com/developmentseed/geotiff-test-data/main/real_data/eox/eox_cloudless.tif"
+
+# Hexagonal population bins derived from WorldPop 2020 Rwanda population (rwa_ppp_2020.tif).
+[[layers]]
+name = "population_hex"
+source = "data/population_hex.tif"

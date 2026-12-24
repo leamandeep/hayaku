@@ -1,0 +1,7 @@
+/target
+tile.png
+*.aux.xml
+.tmp/
+.pi/
+.impeccable/
+workspaces/test/

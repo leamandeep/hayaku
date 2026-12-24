@@ -1,0 +1,7 @@
+
+[server]
+port = 3000
+
+[cache]
+max_tiles = 512
+max_age_seconds = 300

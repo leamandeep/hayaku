@@ -1,0 +1,511 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use async_tiff::metadata::cache::ReadaheadMetadataCache;
+use async_tiff::metadata::TiffMetadataReader;
+use async_tiff::reader::{AsyncFileReader, ObjectReader, ReqwestReader};
+use async_tiff::tags::{PlanarConfiguration, SampleFormat};
+use async_tiff::{TIFF, TypedArray};
+use image::RgbaImage;
+use object_store::local::LocalFileSystem;
+
+use crate::config::{resolve_source, BoxError, LayerConfig};
+use crate::crs::Crs;
+
+const TILE_SIZE: u32 = 256;
+const WORLD: f64 = 2.0 * crate::crs::WEB_MERC_MAX;
+
+/// World = (x0 + px*dxdx + py*dxdy, y0 + px*dydx + py*dydy)
+#[derive(Clone, Copy)]
+struct Affine {
+    x0: f64,
+    dxdx: f64,
+    dxdy: f64,
+    y0: f64,
+    dydx: f64,
+    dydy: f64,
+}
+
+impl Affine {
+    fn forward(&self, px: f64, py: f64) -> (f64, f64) {
+        (
+            self.x0 + px * self.dxdx + py * self.dxdy,
+            self.y0 + px * self.dydx + py * self.dydy,
+        )
+    }
+
+    fn inverse(&self, x: f64, y: f64) -> (f64, f64) {
+        let det = self.dxdx * self.dydy - self.dxdy * self.dydx;
+        let dx = x - self.x0;
+        let dy = y - self.y0;
+        (
+            (dx * self.dydy - dy * self.dxdy) / det,
+            (dy * self.dxdx - dx * self.dydx) / det,
+        )
+    }
+}
+
+pub struct RasterLayer {
+    tiff: TIFF,
+    reader: Arc<dyn AsyncFileReader>,
+    base_w: usize,
+    base_h: usize,
+    affine: Affine,
+    crs: Crs,
+    epsg: u16,
+    nodata: Option<f64>,
+    range: Option<(f32, f32)>,
+}
+
+impl RasterLayer {
+    pub async fn open(cfg: &LayerConfig, base_dir: &std::path::Path) -> Result<Self, BoxError> {
+        let (tiff, reader): (TIFF, Arc<dyn AsyncFileReader>) =
+            if cfg.source.starts_with("http://") || cfg.source.starts_with("https://") {
+                let r = ReqwestReader::new(reqwest::Client::new(), url::Url::parse(&cfg.source)?);
+                let cache = ReadaheadMetadataCache::new(r.clone());
+                let mut meta = TiffMetadataReader::try_open(&cache).await?;
+                let ifds = meta.read_all_ifds(&cache).await?;
+                (TIFF::new(ifds, meta.endianness()), Arc::new(r))
+            } else {
+                let path = resolve_source(base_dir, &cfg.source);
+                let abs = std::fs::canonicalize(&path)?;
+                let root = abs.parent().ok_or("source has no parent folder")?.to_path_buf();
+                let name = abs.file_name().ok_or("source has no file name")?.to_string_lossy().to_string();
+                let r = ObjectReader::new(
+                    Arc::new(LocalFileSystem::new_with_prefix(root)?),
+                    name.into(),
+                );
+                let cache = ReadaheadMetadataCache::new(r.clone());
+                let mut meta = TiffMetadataReader::try_open(&cache).await?;
+                let ifds = meta.read_all_ifds(&cache).await?;
+                (TIFF::new(ifds, meta.endianness()), Arc::new(r))
+            };
+
+        let ifd = tiff.ifds().first().ok_or("TIFF has no images")?;
+        if ifd.tile_width().is_none() {
+            return Err(format!("layer {:?}: only tiled GeoTIFF/COG sources are supported", cfg.name).into());
+        }
+        let epsg = ifd
+            .geo_key_directory()
+            .and_then(|g| g.epsg_code())
+            .ok_or_else(|| format!("layer {:?}: missing CRS EPSG code", cfg.name))?;
+        let crs = Crs::from_epsg(epsg)?;
+        let affine = affine_from(ifd)?;
+        let nodata = ifd.gdal_nodata().and_then(|s| s.trim().parse::<f64>().ok());
+
+        let is_u8 = matches!(ifd.sample_format().first(), Some(SampleFormat::Uint))
+            && ifd.bits_per_sample().first() == Some(&8);
+        let mut layer = Self {
+            base_w: ifd.image_width() as usize,
+            base_h: ifd.image_height() as usize,
+            affine,
+            crs,
+            epsg,
+            nodata,
+            range: None,
+            tiff,
+            reader,
+        };
+        if !is_u8 {
+            layer.range = layer.scan_value_range().await.unwrap_or_else(|err| {
+                tracing::warn!(layer = %cfg.name, error = %err, "could not pre-scan value range");
+                None
+            });
+        }
+        Ok(layer)
+    }
+
+    /// Compute one value range for the layer from the smallest overview so contrast is stable across tiles.
+    async fn scan_value_range(&self) -> Result<Option<(f32, f32)>, BoxError> {
+        let mut best: Option<(usize, usize, usize)> = None;
+        for (i, ifd) in self.tiff.ifds().iter().enumerate() {
+            if let Some(tw) = ifd.tile_width() {
+                let area = (ifd.image_width() as usize) * (ifd.image_height() as usize);
+                if best.map_or(true, |b| area < b.0) {
+                    best = Some((area, i, tw as usize));
+                }
+            }
+        }
+        let Some((_, idx, tile_w)) = best else { return Ok(None) };
+        let ifd = &self.tiff.ifds()[idx];
+        let tile_h = ifd.tile_height().unwrap_or(256) as usize;
+        let cols = (ifd.image_width() as usize).div_ceil(tile_w);
+        let rows = (ifd.image_height() as usize).div_ceil(tile_h);
+        let mut coords = Vec::new();
+        for ty in 0..rows {
+            for tx in 0..cols {
+                if coords.len() >= 16 {
+                    break;
+                }
+                coords.push((tx, ty));
+            }
+        }
+        let planar = ifd.planar_configuration() == PlanarConfiguration::Planar;
+        let tiles = ifd.fetch_tiles(&coords, self.reader.as_ref()).await?;
+        let (mut vmin, mut vmax) = (f32::MAX, f32::MIN);
+        for tile in tiles {
+            let array = tile.decode(&Default::default())?;
+            let tile = normalize_tile(array, planar)?;
+            for px in tile.pixels.chunks_exact(3) {
+                if self.nodata.is_some_and(|nd| {
+                    let nd = nd as f32;
+                    (px[0] - nd).abs() < 1e-6 && (px[1] - nd).abs() < 1e-6 && (px[2] - nd).abs() < 1e-6
+                }) {
+                    continue;
+                }
+                for &v in px {
+                    if v.is_finite() {
+                        vmin = vmin.min(v);
+                        vmax = vmax.max(v);
+                    }
+                }
+            }
+        }
+        if vmin > vmax {
+            return Ok(None);
+        }
+        if (vmax - vmin).abs() < f32::EPSILON {
+            vmax = vmin + 1.0;
+        }
+        Ok(Some((vmin, vmax)))
+    }
+
+    pub fn epsg(&self) -> u16 {
+        self.epsg
+    }
+
+    pub fn bounds_lonlat(&self) -> Option<[f64; 4]> {
+        let corners = [(0.0, 0.0), (self.base_w as f64, 0.0), (self.base_w as f64, self.base_h as f64), (0.0, self.base_h as f64)];
+        let mut min_lon = f64::MAX;
+        let mut min_lat = f64::MAX;
+        let mut max_lon = f64::MIN;
+        let mut max_lat = f64::MIN;
+        for (px, py) in corners {
+            let (wx, wy) = self.affine.forward(px, py);
+            let (lon, lat) = self.crs.to_lonlat(wx, wy).ok()?;
+            min_lon = min_lon.min(lon);
+            max_lon = max_lon.max(lon);
+            min_lat = min_lat.min(lat);
+            max_lat = max_lat.max(lat);
+        }
+        Some([min_lon, min_lat, max_lon, max_lat])
+    }
+
+    pub async fn render_xyz(&self, z: u32, x: u32, y: u32) -> Result<RgbaImage, BoxError> {
+        if z > 24 {
+            return Err("zoom level too high".into());
+        }
+        let n = (1u64 << z) as f64;
+        let mx0 = -crate::crs::WEB_MERC_MAX + WORLD * x as f64 / n;
+        let mx1 = -crate::crs::WEB_MERC_MAX + WORLD * (x as f64 + 1.0) / n;
+        let my1 = crate::crs::WEB_MERC_MAX - WORLD * y as f64 / n;
+        let my0 = crate::crs::WEB_MERC_MAX - WORLD * (y as f64 + 1.0) / n;
+
+        let size = TILE_SIZE as usize;
+        let mut merc_pts = Vec::with_capacity(size * size);
+        for oy in 0..size {
+            let ty = my1 - (oy as f64 + 0.5) / size as f64 * (my1 - my0);
+            for ox in 0..size {
+                let tx = mx0 + (ox as f64 + 0.5) / size as f64 * (mx1 - mx0);
+                merc_pts.push((tx, ty));
+            }
+        }
+        self.crs.from_mercator_batch(&mut merc_pts);
+
+        // Base image pixel coordinate of each output pixel center.
+        let mut base_coords: Vec<(f64, f64)> = Vec::with_capacity(size * size);
+        for &(sx, sy) in &merc_pts {
+            base_coords.push(self.affine.inverse(sx, sy));
+        }
+
+        // Select overview IFD matching the output resolution.
+        let ifds: Vec<(usize, usize, usize, bool)> = self
+            .tiff
+            .ifds()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ifd)| {
+                ifd.tile_width()?;
+                Some((
+                    i,
+                    ifd.image_width() as usize,
+                    ifd.image_height() as usize,
+                    i == 0,
+                ))
+            })
+            .collect();
+        let (mut min_bx, mut max_bx, mut min_by, mut max_by) =
+            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for &(bx, by) in &base_coords {
+            if bx.is_finite() && by.is_finite() {
+                min_bx = min_bx.min(bx);
+                max_bx = max_bx.max(bx);
+                min_by = min_by.min(by);
+                max_by = max_by.max(by);
+            }
+        }
+        if min_bx > max_bx {
+            return Ok(RgbaImage::new(TILE_SIZE, TILE_SIZE));
+        }
+        let span_x = (max_bx - min_bx).max(0.0);
+        let span_y = (max_by - min_by).max(0.0);
+        let frac = (span_x / self.base_w as f64).max(span_y / self.base_h as f64);
+        let desired_w = if frac > 0.0 { (size as f64 / frac).max(1.0) } else { self.base_w as f64 };
+        let chosen = ifds
+            .iter()
+            .filter(|c| c.1 as f64 >= desired_w)
+            .min_by_key(|c| c.1)
+            .or_else(|| ifds.iter().max_by_key(|c| c.1))
+            .copied()
+            .ok_or("TIFF has no tiled IFD")?;
+        let (ifd_idx, ifd_w, ifd_h, _) = chosen;
+        let scale_x = ifd_w as f64 / self.base_w as f64;
+        let scale_y = ifd_h as f64 / self.base_h as f64;
+
+        let ifd = &self.tiff.ifds()[ifd_idx];
+        let tile_w = ifd.tile_width().unwrap() as usize;
+        let tile_h = ifd.tile_height().unwrap() as usize;
+        let planar = ifd.planar_configuration() == PlanarConfiguration::Planar;
+        let is_u8 = matches!(ifd.sample_format().first(), Some(SampleFormat::Uint))
+            && ifd.bits_per_sample().first() == Some(&8);
+        let ifd_nodata = self.nodata;
+
+        // Find which IFD tiles are needed and backfill.
+        let (mut tx0, mut ty0, mut tx1, mut ty1) =
+            (usize::MAX, usize::MAX, 0usize, 0usize);
+        let mut any = false;
+        for (ox, oy) in grid(size) {
+            let (bx, by) = base_coords[oy * size + ox];
+            if !bx.is_finite() || !by.is_finite() {
+                continue;
+            }
+            let (fx0, fy0, fx1, fy1) = footprint(&base_coords, size, ox, oy, scale_x, scale_y);
+            if fx1 < 0.0 || fy1 < 0.0 || fx0 > ifd_w as f64 || fy0 > ifd_h as f64 {
+                continue;
+            }
+            let x0 = fx0.floor().max(0.0) as usize;
+            let y0 = fy0.floor().max(0.0) as usize;
+            let x1 = (fx1.ceil() as usize).min(ifd_w.saturating_sub(1));
+            let y1 = (fy1.ceil() as usize).min(ifd_h.saturating_sub(1));
+            if x0 > x1 || y0 > y1 {
+                continue;
+            }
+            any = true;
+            tx0 = tx0.min(x0 / tile_w);
+            ty0 = ty0.min(y0 / tile_h);
+            tx1 = tx1.max(x1 / tile_w);
+            ty1 = ty1.max(y1 / tile_h);
+        }
+        let mut out = RgbaImage::new(TILE_SIZE, TILE_SIZE);
+        if !any {
+            return Ok(out);
+        }
+
+        let mut coords = Vec::new();
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                coords.push((tx, ty));
+            }
+        }
+        let tiles = ifd.fetch_tiles(&coords, self.reader.as_ref()).await?;
+        let mut decoded: HashMap<(usize, usize), RawTile> = HashMap::new();
+        for tile in tiles {
+            let (tx, ty) = (tile.x(), tile.y());
+            let array = tile.decode(&Default::default())?;
+            decoded.insert((tx, ty), normalize_tile(array, planar)?);
+        }
+
+        // Value range for non-u8 normalization.
+        let (vmin, vmax) = if is_u8 {
+            (0.0, 255.0)
+        } else if let Some(r) = self.range {
+            r
+        } else {
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for tile in decoded.values() {
+                for px in tile.pixels.chunks_exact(3) {
+                    if ifd_nodata.is_some_and(|nd| {
+                        let nd = nd as f32;
+                        (px[0] - nd).abs() < 1e-6 && (px[1] - nd).abs() < 1e-6 && (px[2] - nd).abs() < 1e-6
+                    }) {
+                        continue;
+                    }
+                    for &v in px {
+                        if v.is_finite() {
+                            lo = lo.min(v);
+                            hi = hi.max(v);
+                        }
+                    }
+                }
+            }
+            if lo > hi { (0.0, 1.0) } else if (hi - lo).abs() < f32::EPSILON { (lo, lo + 1.0) } else { (lo, hi) }
+        };
+
+        for (ox, oy) in grid(size) {
+            let (bx, by) = base_coords[oy * size + ox];
+            if !bx.is_finite() || !by.is_finite() {
+                continue;
+            }
+            let (fx0, fy0, fx1, fy1) = footprint(&base_coords, size, ox, oy, scale_x, scale_y);
+            let x0 = fx0.floor().max(0.0) as i64;
+            let y0 = fy0.floor().max(0.0) as i64;
+            let x1 = (fx1.ceil() as i64).min(ifd_w as i64 - 1);
+            let y1 = (fy1.ceil() as i64).min(ifd_h as i64 - 1);
+            if x0 > x1 || y0 > y1 {
+                continue;
+            }
+            let step_x = (((x1 - x0 + 1) as usize).div_ceil(8)).max(1) as i64;
+            let step_y = (((y1 - y0 + 1) as usize).div_ceil(8)).max(1) as i64;
+            let mut sum = [0.0f64; 3];
+            let mut count = 0u32;
+            let mut iy = y0;
+            while iy <= y1 {
+                let mut ix = x0;
+                while ix <= x1 {
+                    let key = ((ix as usize) / tile_w, (iy as usize) / tile_h);
+                    if let Some(tile) = decoded.get(&key) {
+                        let lx = ix as usize % tile_w;
+                        let ly = iy as usize % tile_h;
+                        let i = (ly * tile.width + lx) * 3;
+                        if i + 2 < tile.pixels.len() {
+                            sum[0] += tile.pixels[i] as f64;
+                            sum[1] += tile.pixels[i + 1] as f64;
+                            sum[2] += tile.pixels[i + 2] as f64;
+                            count += 1;
+                        }
+                    }
+                    ix += step_x;
+                }
+                iy += step_y;
+            }
+            if count == 0 {
+                continue;
+            }
+            let raw = [
+                (sum[0] / count as f64) as f32,
+                (sum[1] / count as f64) as f32,
+                (sum[2] / count as f64) as f32,
+            ];
+            if let Some(nd) = ifd_nodata {
+                let nd = nd as f32;
+                if (raw[0] - nd).abs() < 1e-6 && (raw[1] - nd).abs() < 1e-6 && (raw[2] - nd).abs() < 1e-6 {
+                    continue;
+                }
+            }
+            let to_u8 = |v: f32| -> u8 {
+                if is_u8 {
+                    v.round().clamp(0.0, 255.0) as u8
+                } else {
+                    (((v - vmin) / (vmax - vmin)) * 255.0).round().clamp(0.0, 255.0) as u8
+                }
+            };
+            out.put_pixel(
+                ox as u32,
+                oy as u32,
+                image::Rgba([to_u8(raw[0]), to_u8(raw[1]), to_u8(raw[2]), 255]),
+            );
+        }
+        Ok(out)
+    }
+}
+
+fn grid(size: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..size).flat_map(move |oy| (0..size).map(move |ox| (ox, oy)))
+}
+
+/// Output pixel footprint in chosen IFD pixel coordinates (x0, y0, x1, y1).
+fn footprint(
+    base: &[(f64, f64)],
+    size: usize,
+    ox: usize,
+    oy: usize,
+    sx: f64,
+    sy: f64,
+) -> (f64, f64, f64, f64) {
+    let (bx, by) = base[oy * size + ox];
+    let get = |x: usize, y: usize| -> (f64, f64) {
+        let p = base[y * size + x];
+        if p.0.is_finite() && p.1.is_finite() { p } else { (bx, by) }
+    };
+    let left = if ox > 0 { get(ox - 1, oy) } else { get(ox, oy) };
+    let right = if ox + 1 < size { get(ox + 1, oy) } else { (bx + (bx - left.0), by + (by - left.1)) };
+    let up = if oy > 0 { get(ox, oy - 1) } else { get(ox, oy) };
+    let down = if oy + 1 < size { get(ox, oy + 1) } else { (bx + (bx - up.0), by + (by - up.1)) };
+    let hw = ((right.0 - left.0).abs() * 0.5).max(0.25);
+    let hh = ((down.1 - up.1).abs() * 0.5).max(0.25);
+    (
+        (bx - hw) * sx,
+        (by - hh) * sy,
+        (bx + hw) * sx,
+        (by + hh) * sy,
+    )
+}
+
+fn affine_from(ifd: &async_tiff::ImageFileDirectory) -> Result<Affine, BoxError> {
+    if let (Some(tp), Some(sc)) = (ifd.model_tiepoint(), ifd.model_pixel_scale()) {
+        if tp.len() >= 6 && sc.len() >= 2 {
+            return Ok(Affine {
+                x0: tp[3] - tp[0] * sc[0],
+                dxdx: sc[0],
+                dxdy: 0.0,
+                y0: tp[4] + tp[1] * sc[1],
+                dydx: 0.0,
+                dydy: -sc[1],
+            });
+        }
+    }
+    if let Some(m) = ifd.model_transformation() {
+        if m.len() >= 8 {
+            return Ok(Affine {
+                x0: m[3],
+                dxdx: m[0],
+                dxdy: m[1],
+                y0: m[7],
+                dydx: m[4],
+                dydy: m[5],
+            });
+        }
+    }
+    Err("missing georeferencing (ModelTiepoint/ModelPixelScale or ModelTransformation)".into())
+}
+
+struct RawTile {
+    width: usize,
+    pixels: Vec<f32>,
+}
+
+/// Normalize a decoded tile into interleaved RGB f32.
+fn normalize_tile(array: async_tiff::Array, planar: bool) -> Result<RawTile, BoxError> {
+    let shape = array.shape();
+    let values: Vec<f32> = match array.data() {
+        TypedArray::Bool(v) => v.iter().map(|&x| if x { 1.0 } else { 0.0 }).collect(),
+        TypedArray::UInt8(v) => v.iter().map(|&x| x as f32).collect(),
+        TypedArray::UInt16(v) => v.iter().map(|&x| x as f32).collect(),
+        TypedArray::UInt32(v) => v.iter().map(|&x| x as f32).collect(),
+        TypedArray::UInt64(v) => v.iter().map(|&x| x as f32).collect(),
+        TypedArray::Int8(v) => v.iter().map(|&x| x as f32).collect(),
+        TypedArray::Int16(v) => v.iter().map(|&x| x as f32).collect(),
+        TypedArray::Int32(v) => v.iter().map(|&x| x as f32).collect(),
+        TypedArray::Int64(v) => v.iter().map(|&x| x as f32).collect(),
+        TypedArray::Float32(v) => v.clone(),
+        TypedArray::Float64(v) => v.iter().map(|&x| x as f32).collect(),
+    };
+    let (w, h, bands, planar) = if planar {
+        (shape[2], shape[1], shape[0], true)
+    } else {
+        (shape[1], shape[0], shape[2], false)
+    };
+    let mut pixels = Vec::with_capacity(w * h * 3);
+    for i in 0..w * h {
+        for c in 0..3 {
+            let band = if bands == 1 { 0 } else { c.min(bands - 1) };
+            let v = if planar {
+                values[band * w * h + i]
+            } else {
+                values[i * bands + band]
+            };
+            pixels.push(v);
+        }
+    }
+    Ok(RawTile { width: w, pixels })
+}
