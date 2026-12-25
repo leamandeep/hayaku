@@ -2,6 +2,7 @@ import { api, ADMIN, state, uploadFiles, primaryUploadedPath, uploadListHtml, AC
 import { navigate, parseLocation, refreshHealth, refreshSearchIndex } from '../main.js';
 import { pageHeader, confirmDialog, showFlash } from '../ui.js';
 import { $, esc, formatBounds } from '../utils.js';
+import { styleEditorHtml, wireStyleEditor, styleFormKey, readStyleEditor } from '../style-editor.js';
 
 export async function renderLayerEdit(root, ws, name, query) {
   let layers;
@@ -62,6 +63,7 @@ export async function renderLayerEdit(root, ws, name, query) {
             <label class="field"><span>Workspace</span><input value="${esc(layer.workspace)}" disabled></label>
             <label class="field"><span>Type</span><input value="${esc(layer.kind)}" disabled></label>
             <label class="field"><span>CRS override (EPSG)</span><input name="epsg" type="number" min="1" max="65535" value="${layer.epsg ?? ''}" placeholder="auto"><small>Optional. Used for vector sources without CRS metadata.</small></label>
+            <div class="field"><span>Public access</span><label class="check-inline"><input type="checkbox" name="public_access"${layer.access?.public ? ' checked' : ''}> Allow anonymous data requests</label><small>When authentication is enabled, unchecked layers require Basic auth or an API key (workspace must also be public).</small></div>
             <div class="field full">
               <span>Source</span>
               <div class="upload-row">
@@ -82,10 +84,19 @@ export async function renderLayerEdit(root, ws, name, query) {
           <p class="form-error" id="layer-edit-error" role="alert"></p>
         </div>
         <div data-panel="publishing" hidden>
-          <h2>Publishing</h2>
-          <p class="muted">Styling and publication controls are planned for Phase 2.5 / Phase 3. Layers are currently published with Hayaku's default rendering.</p>
+          <h2>Style</h2>
+          <p class="muted">Declarative Hayaku styling saved inline as <code>[layers.style]</code> in <code>workspace.toml</code>. Import a Hayaku style JSON file, fill the fields, or import a GeoServer SLD.</p>
+          ${styleEditorHtml(layer.style || {}, { idPrefix: 'layer-style' })}
+          <div class="upload-row">
+            <button type="button" class="btn" id="sld-import-btn">Import GeoServer SLD…</button>
+            <input type="file" id="sld-import-file" hidden accept=".sld,.xml,application/xml,text/xml">
+            <a class="btn" id="sld-export-btn" href="/api/workspaces/${encodeURIComponent(ws)}/layers/${encodeURIComponent(name)}/style/export" download>Export GeoServer SLD</a>
+            <span class="upload-status" id="sld-status">SLD is converted to <code>[layers.style]</code> in <code>workspace.toml</code>.</span>
+          </div>
+          <p class="muted small">Applies to vector layers. Raster contrast handling stays automatic.</p>
+          <h3>Publication</h3>
           <div class="kv-grid">
-            <div class="kv-item"><span class="label">Default style</span><span class="value">Built-in default</span></div>
+            <div class="kv-item"><span class="label">Style source</span><span class="value">${layer.style ? 'Custom <code>[layers.style]</code>' : 'Built-in default'}</span></div>
             <div class="kv-item"><span class="label">Preview URL</span><span class="value"><a href="/w/${encodeURIComponent(ws)}/" target="_blank" rel="noopener">/w/${esc(ws)}/</a></span></div>
             <div class="kv-item"><span class="label">Tile URL</span><span class="value mono">/w/${esc(ws)}/tiles/${esc(layer.name)}/{z}/{x}/{y}.png</span></div>
           </div>
@@ -108,17 +119,67 @@ export async function renderLayerEdit(root, ws, name, query) {
 
   const form = $('#layer-edit-form');
   const errorEl = $('#layer-edit-error');
+  const styleEditor = root.querySelector('[data-style-editor]');
+  wireStyleEditor(styleEditor, {
+    onError: (message) => {
+      if (message) errorEl.textContent = message;
+      else errorEl.textContent = '';
+    },
+  });
+  const sldImportBtn = $('#sld-import-btn');
+  const sldFile = $('#sld-import-file');
+  const sldStatus = $('#sld-status');
+  sldImportBtn.addEventListener('click', () => sldFile.click());
+  sldFile.addEventListener('change', async () => {
+    const file = (sldFile.files || [])[0];
+    if (!file) return;
+    if (state.dirty) {
+      const ok = await confirmDialog({
+        title: 'Import SLD and discard unsaved edits?',
+        message: 'Importing an SLD saves it to workspace.toml immediately and reloads the layer, discarding unsaved form changes.',
+        okText: 'Import SLD',
+      });
+      if (!ok) {
+        sldFile.value = '';
+        return;
+      }
+    }
+    sldImportBtn.disabled = true;
+    sldStatus.textContent = 'Importing SLD…';
+    errorEl.textContent = '';
+    try {
+      const xml = await file.text();
+      await api(`/workspaces/${encodeURIComponent(ws)}/layers/${encodeURIComponent(name)}/style/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/xml' },
+        body: xml,
+      });
+      state.dirty = false;
+      await renderLayerEdit($('#page-root'), ws, name, new URLSearchParams({ tab: 'publishing' }));
+      showFlash('success', `Imported ${file.name} into ${ws}/${name} style.`);
+    } catch (err) {
+      errorEl.textContent = err.message;
+      sldStatus.textContent = 'Import failed';
+      sldImportBtn.disabled = false;
+    } finally {
+      sldFile.value = '';
+    }
+  });
   const tabs = Array.from(root.querySelectorAll('.tab-btn'));
   const panels = Array.from(root.querySelectorAll('[data-panel]'));
   const initial = {
     name: form.elements.name.value,
     source: form.elements.source.value,
     epsg: form.elements.epsg.value,
+    public_access: form.elements.public_access.checked,
+    style: styleFormKey(styleEditor),
   };
   const isDirty = () =>
     form.elements.name.value !== initial.name ||
     form.elements.source.value !== initial.source ||
-    form.elements.epsg.value !== initial.epsg;
+    form.elements.epsg.value !== initial.epsg ||
+    form.elements.public_access.checked !== initial.public_access ||
+    styleFormKey(styleEditor) !== initial.style;
   const updateDirty = () => {
     state.dirty = isDirty();
   };
@@ -204,12 +265,24 @@ export async function renderLayerEdit(root, ws, name, query) {
     const newName = form.elements.name.value.trim();
     const source = form.elements.source.value.trim();
     const epsgRaw = form.elements.epsg.value.trim();
-    const body = { name: newName, source };
+    const body = {
+      name: newName,
+      source,
+      access: { public: form.elements.public_access.checked },
+    };
     if (epsgRaw) body.epsg = Number(epsgRaw);
     if (!newName || !source) {
       errorEl.textContent = 'Name and source are required.';
       saveBtn.disabled = false;
       selectTab('data');
+      return;
+    }
+    try {
+      body.style = readStyleEditor(styleEditor);
+    } catch (err) {
+      errorEl.textContent = err.message;
+      saveBtn.disabled = false;
+      selectTab('publishing');
       return;
     }
     try {

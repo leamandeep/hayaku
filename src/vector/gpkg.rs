@@ -1,11 +1,13 @@
 use std::path::Path;
 
+use rusqlite::types::ValueRef;
 use rusqlite::Connection;
+use serde_json::{Map, Value};
 
 use crate::config::BoxError;
-use super::Geom;
+use super::{Geom, RawFeature};
 
-pub(super) fn load(path: &Path) -> Result<(Vec<Geom>, u16), BoxError> {
+pub(super) fn load(path: &Path) -> Result<(Vec<RawFeature>, u16), BoxError> {
     if !path.exists() {
         return Err(format!("{}: file not found", path.display()).into());
     }
@@ -36,20 +38,52 @@ pub(super) fn load(path: &Path) -> Result<(Vec<Geom>, u16), BoxError> {
     };
     let epsg = u16::try_from(srs_id).unwrap_or(4326);
     let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    let cols: Vec<String> = conn
+        .prepare(&format!("PRAGMA table_info({})", quote(&table)))?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if cols.is_empty() {
+        return Err(format!("{}: table {table:?} has no columns", path.display()).into());
+    }
+    let select_cols = cols.iter().map(|c| quote(c)).collect::<Vec<_>>().join(", ");
     let sql = format!(
-        "SELECT {} FROM {} WHERE {} IS NOT NULL",
-        quote(&geom_col),
+        "SELECT {select_cols} FROM {} WHERE {} IS NOT NULL",
         quote(&table),
         quote(&geom_col)
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+    let mut rows = stmt.query([])?;
     let mut raw = Vec::new();
-    for blob in rows {
-        let blob = blob?;
-        raw.extend(parse_gpkg_geom(&blob)?);
+    while let Some(row) = rows.next()? {
+        let mut properties = Map::new();
+        let mut geoms = Vec::new();
+        for (idx, col) in cols.iter().enumerate() {
+            let value = row.get_ref(idx)?;
+            if col == &geom_col {
+                if let ValueRef::Blob(blob) = value {
+                    geoms = parse_gpkg_geom(blob)?;
+                }
+            } else if let Some(value) = value_to_json(value) {
+                properties.insert(col.clone(), value);
+            }
+        }
+        if !geoms.is_empty() {
+            raw.push(RawFeature { geoms, properties });
+        }
     }
     Ok((raw, epsg))
+}
+
+fn value_to_json(value: ValueRef) -> Option<Value> {
+    Some(match value {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(v) => Value::from(v),
+        ValueRef::Real(v) => serde_json::Number::from_f64(v)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
+        ValueRef::Blob(_) => return None,
+    })
 }
 
 fn parse_gpkg_geom(blob: &[u8]) -> Result<Vec<Geom>, BoxError> {

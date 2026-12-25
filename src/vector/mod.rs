@@ -1,19 +1,19 @@
 use image::{Rgba, RgbaImage};
+use serde_json::{json, Map, Value};
 
 use crate::config::{resolve_source, BoxError, LayerConfig};
-use crate::crs::{merc_to_lonlat, Crs, WEB_MERC_MAX};
+use crate::crs::{lonlat_to_merc, merc_to_lonlat, Crs, WEB_MERC_MAX};
 
 mod geojson;
 mod gpkg;
+mod label;
 mod shapefile;
+pub(crate) mod style;
+
+use style::RenderStyle;
 
 const TILE_SIZE: u32 = 256;
 const WORLD: f64 = 2.0 * WEB_MERC_MAX;
-
-// Default vector styling until Phase 2 styling lands.
-const FILL: [u8; 4] = [64, 125, 200, 110];
-const STROKE: [u8; 4] = [25, 70, 140, 230];
-const POINT: [u8; 4] = [215, 80, 60, 255];
 
 enum PGeom {
     Points(Vec<(f64, f64)>),
@@ -21,10 +21,21 @@ enum PGeom {
     Polygons(Vec<Vec<Vec<(f64, f64)>>>),
 }
 
-pub struct VectorLayer {
+struct PFeature {
     geoms: Vec<PGeom>,
+    properties: Map<String, Value>,
+}
+
+pub struct VectorLayer {
+    features: Vec<PFeature>,
     bounds: Option<[f64; 4]>,
     epsg: u16,
+    style: RenderStyle,
+}
+
+pub(super) struct RawFeature {
+    pub geoms: Vec<Geom>,
+    pub properties: Map<String, Value>,
 }
 
 pub(super) enum Geom {
@@ -85,27 +96,41 @@ impl VectorLayer {
 
     fn from_raw(
         cfg: &LayerConfig,
-        raw: Vec<Geom>,
+        raw: Vec<RawFeature>,
         epsg: u16,
         kind: &str,
     ) -> Result<Self, BoxError> {
         let crs = Crs::from_epsg(epsg)?;
-        let mut geoms = Vec::new();
-        for geom in raw {
-            if let Some(p) = project_geom(geom, &crs) {
-                geoms.push(p);
+        let style = RenderStyle::from_config(cfg.style.as_ref())?;
+        let mut features = Vec::new();
+        for feature in raw {
+            let geoms: Vec<PGeom> = feature
+                .geoms
+                .into_iter()
+                .filter_map(|geom| project_geom(geom, &crs))
+                .collect();
+            if !geoms.is_empty() {
+                features.push(PFeature {
+                    geoms,
+                    properties: feature.properties,
+                });
             }
         }
-        let bounds = bounds_of(&geoms);
+        let bounds = bounds_of(&features);
         tracing::info!(
             layer = %cfg.name,
             source = %cfg.source,
             kind,
             epsg,
-            features = geoms.len(),
+            features = features.len(),
             "vector layer loaded"
         );
-        Ok(Self { geoms, bounds, epsg })
+        Ok(Self {
+            features,
+            bounds,
+            epsg,
+            style,
+        })
     }
 
     pub fn epsg(&self) -> u16 {
@@ -118,7 +143,7 @@ impl VectorLayer {
 
     pub fn render_xyz(&self, z: u32, x: u32, y: u32) -> RgbaImage {
         let mut out = RgbaImage::new(TILE_SIZE, TILE_SIZE);
-        if z > 24 {
+        if z > 24 || !self.style.visible_at(z) {
             return out;
         }
         let n = (1u64 << z) as f64;
@@ -129,45 +154,119 @@ impl VectorLayer {
         let to_px = |mx: f64, my: f64| -> (f64, f64) {
             ((mx - mx0) * scale, (my1 - my) * scale)
         };
+        let point_color = self.style.point;
+        let width = self.style.width;
 
-        for geom in &self.geoms {
-            match geom {
-                PGeom::Polygons(polys) => {
-                    for poly in polys {
-                        let rings: Vec<Vec<(f64, f64)>> = poly
-                            .iter()
-                            .map(|ring| ring.iter().map(|&(mx, my)| to_px(mx, my)).collect())
-                            .collect();
-                        fill_polygon(&mut out, &rings, FILL);
-                        for ring in &rings {
-                            stroke_path(&mut out, ring, STROKE);
+        for feature in &self.features {
+            for geom in &feature.geoms {
+                match geom {
+                    PGeom::Polygons(polys) => {
+                        for poly in polys {
+                            let rings: Vec<Vec<(f64, f64)>> = poly
+                                .iter()
+                                .map(|ring| ring.iter().map(|&(mx, my)| to_px(mx, my)).collect())
+                                .collect();
+                            fill_polygon(&mut out, &rings, self.style.fill);
+                            for ring in &rings {
+                                stroke_path(&mut out, ring, self.style.stroke, width);
+                            }
                         }
                     }
-                }
-                PGeom::Lines(lines) => {
-                    for line in lines {
-                        let pts: Vec<(f64, f64)> =
-                            line.iter().map(|&(mx, my)| to_px(mx, my)).collect();
-                        stroke_path(&mut out, &pts, STROKE);
+                    PGeom::Lines(lines) => {
+                        for line in lines {
+                            let pts: Vec<(f64, f64)> =
+                                line.iter().map(|&(mx, my)| to_px(mx, my)).collect();
+                            stroke_path(&mut out, &pts, self.style.stroke, width);
+                        }
                     }
-                }
-                PGeom::Points(pts) => {
-                    for &(mx, my) in pts {
-                        let (px, py) = to_px(mx, my);
-                        let (ix, iy) = (px.round() as i64, py.round() as i64);
-                        for dy in -2..=2 {
-                            for dx in -2..=2 {
-                                let (tx, ty) = (ix + dx, iy + dy);
-                                if tx >= 0 && ty >= 0 && tx < 256 && ty < 256 {
-                                    blend(&mut out, tx as u32, ty as u32, POINT);
+                    PGeom::Points(pts) => {
+                        let radius = width.round().max(2.0) as i32;
+                        for &(mx, my) in pts {
+                            let (px, py) = to_px(mx, my);
+                            let (ix, iy) = (px.round() as i32, py.round() as i32);
+                            for dy in -radius..=radius {
+                                for dx in -radius..=radius {
+                                    let (tx, ty) = (ix + dx, iy + dy);
+                                    if tx >= 0 && ty >= 0 && tx < 256 && ty < 256 {
+                                        blend(&mut out, tx as u32, ty as u32, point_color);
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            if let Some(field) = &self.style.label {
+                let text = feature.properties.get(field).and_then(label_text);
+                if let (Some(text), Some((mx, my))) = (text, anchor_of(feature)) {
+                    let (px, py) = to_px(mx, my);
+                    if px >= 0.0 && py >= 0.0 && px < TILE_SIZE as f64 && py < TILE_SIZE as f64 {
+                        label::draw(&mut out, px as u32, py as u32, &text, self.style.stroke);
+                    }
+                }
+            }
         }
         out
+    }
+
+    pub fn feature_count(&self) -> usize {
+        self.features.len()
+    }
+
+    /// Sorted property names with xsd type hints inferred from the loaded features.
+    pub fn property_schema(&self) -> Vec<(String, &'static str)> {
+        let mut types: std::collections::BTreeMap<String, &'static str> =
+            std::collections::BTreeMap::new();
+        for feature in &self.features {
+            for (name, value) in &feature.properties {
+                let kind = match value {
+                    Value::Bool(_) => "xsd:boolean",
+                    Value::Number(_) => "xsd:decimal",
+                    _ => "xsd:string",
+                };
+                types.entry(name.clone()).or_insert(kind);
+            }
+        }
+        types.into_iter().collect()
+    }
+
+    pub fn feature_collection(
+        &self,
+        bbox: Option<[f64; 4]>,
+        offset: usize,
+        limit: usize,
+    ) -> (usize, Vec<Value>) {
+        let mut matched = 0usize;
+        let mut items = Vec::new();
+        for (idx, feature) in self.features.iter().enumerate() {
+            if let Some(bbox) = bbox {
+                let Some(fb) = feature_bounds(feature) else { continue };
+                if fb[2] < bbox[0] || fb[0] > bbox[2] || fb[3] < bbox[1] || fb[1] > bbox[3] {
+                    continue;
+                }
+            }
+            let index = matched;
+            matched += 1;
+            if index >= offset && items.len() < limit {
+                items.push(feature_json(idx + 1, feature));
+            }
+        }
+        (matched, items)
+    }
+
+    pub fn query_features(&self, lon: f64, lat: f64, tolerance_deg: f64, limit: usize) -> Vec<Value> {
+        let (qx, qy) = lonlat_to_merc(lon, lat);
+        let tolerance = tolerance_deg.max(0.0) * 111_320.0;
+        let mut items = Vec::new();
+        for (idx, feature) in self.features.iter().enumerate() {
+            if feature.geoms.iter().any(|g| pgeom_hit(g, qx, qy, tolerance)) {
+                items.push(feature_json(idx + 1, feature));
+                if items.len() >= limit {
+                    break;
+                }
+            }
+        }
+        items
     }
 }
 
@@ -262,12 +361,12 @@ fn fill_polygon(img: &mut RgbaImage, rings: &[Vec<(f64, f64)>], color: [u8; 4]) 
     }
 }
 
-fn stroke_path(img: &mut RgbaImage, pts: &[(f64, f64)], color: [u8; 4]) {
+fn stroke_path(img: &mut RgbaImage, pts: &[(f64, f64)], color: [u8; 4], width: f32) {
     for pair in pts.windows(2) {
         let (x0, y0) = pair[0];
         let (x1, y1) = pair[1];
         if let Some((x0, y0, x1, y1)) = clip_segment(x0, y0, x1, y1) {
-            draw_line(img, x0 as i32, y0 as i32, x1 as i32, y1 as i32, color);
+            draw_line(img, x0 as i32, y0 as i32, x1 as i32, y1 as i32, color, width);
         }
     }
 }
@@ -301,15 +400,32 @@ fn clip_segment(x0: f64, y0: f64, x1: f64, y1: f64) -> Option<(f64, f64, f64, f6
     Some((x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy))
 }
 
-fn draw_line(img: &mut RgbaImage, mut x0: i32, mut y0: i32, x1: i32, y1: i32, color: [u8; 4]) {
+fn draw_line(
+    img: &mut RgbaImage,
+    mut x0: i32,
+    mut y0: i32,
+    x1: i32,
+    y1: i32,
+    color: [u8; 4],
+    width: f32,
+) {
+    let w = width.round().max(1.0) as i32;
+    let lo = -((w - 1) / 2);
+    let hi = w - 1 + lo;
     let dx = (x1 - x0).abs();
     let sx = if x0 < x1 { 1 } else { -1 };
     let dy = -(y1 - y0).abs();
     let sy = if y0 < y1 { 1 } else { -1 };
     let mut err = dx + dy;
     loop {
-        if x0 >= 0 && y0 >= 0 && x0 < TILE_SIZE as i32 && y0 < TILE_SIZE as i32 {
-            blend(img, x0 as u32, y0 as u32, color);
+        for oy in lo..=hi {
+            for ox in lo..=hi {
+                let tx = x0 + ox;
+                let ty = y0 + oy;
+                if tx >= 0 && ty >= 0 && tx < TILE_SIZE as i32 && ty < TILE_SIZE as i32 {
+                    blend(img, tx as u32, ty as u32, color);
+                }
+            }
         }
         if x0 == x1 && y0 == y1 {
             break;
@@ -326,7 +442,7 @@ fn draw_line(img: &mut RgbaImage, mut x0: i32, mut y0: i32, x1: i32, y1: i32, co
     }
 }
 
-fn bounds_of(geoms: &[PGeom]) -> Option<[f64; 4]> {
+fn bounds_of(features: &[PFeature]) -> Option<[f64; 4]> {
     let mut bounds: Option<[f64; 4]> = None;
     let mut expand = |x: f64, y: f64| {
         let (lon, lat) = merc_to_lonlat(x, y);
@@ -340,17 +456,206 @@ fn bounds_of(geoms: &[PGeom]) -> Option<[f64; 4]> {
             }
         }
     };
-    for g in geoms {
-        match g {
-            PGeom::Points(pts) => pts.iter().for_each(|&(x, y)| expand(x, y)),
-            PGeom::Lines(lines) => lines.iter().flatten().for_each(|&(x, y)| expand(x, y)),
-            PGeom::Polygons(polys) => polys
-                .iter()
-                .flat_map(|rings| rings.iter())
-                .flatten()
-                .for_each(|&(x, y)| expand(x, y)),
+    for feature in features {
+        for g in &feature.geoms {
+            for_each_point(g, &mut expand);
         }
     }
     bounds
+}
+
+fn for_each_point(geom: &PGeom, f: &mut impl FnMut(f64, f64)) {
+    match geom {
+        PGeom::Points(pts) => pts.iter().for_each(|&(x, y)| f(x, y)),
+        PGeom::Lines(lines) => lines.iter().flatten().for_each(|&(x, y)| f(x, y)),
+        PGeom::Polygons(polys) => polys
+            .iter()
+            .flat_map(|rings| rings.iter())
+            .flatten()
+            .for_each(|&(x, y)| f(x, y)),
+    }
+}
+
+fn feature_bounds(feature: &PFeature) -> Option<[f64; 4]> {
+    let mut bounds: Option<[f64; 4]> = None;
+    let mut expand = |x: f64, y: f64| {
+        let (lon, lat) = merc_to_lonlat(x, y);
+        match &mut bounds {
+            None => bounds = Some([lon, lat, lon, lat]),
+            Some(b) => {
+                b[0] = b[0].min(lon);
+                b[1] = b[1].min(lat);
+                b[2] = b[2].max(lon);
+                b[3] = b[3].max(lat);
+            }
+        }
+    };
+    for geom in &feature.geoms {
+        for_each_point(geom, &mut expand);
+    }
+    bounds
+}
+
+fn anchor_of(feature: &PFeature) -> Option<(f64, f64)> {
+    let geom = feature.geoms.first()?;
+    match geom {
+        PGeom::Points(pts) => pts.first().copied(),
+        PGeom::Lines(lines) => {
+            let line = lines.first()?;
+            line.get(line.len() / 2).copied()
+        }
+        PGeom::Polygons(polys) => {
+            let ring = polys.first()?.first()?;
+            if ring.is_empty() {
+                return None;
+            }
+            let (sx, sy) = ring.iter().fold((0.0, 0.0), |(sx, sy), &(x, y)| (sx + x, sy + y));
+            Some((sx / ring.len() as f64, sy / ring.len() as f64))
+        }
+    }
+}
+
+fn label_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn feature_json(id: usize, feature: &PFeature) -> Value {
+    let geometry = if feature.geoms.len() == 1 {
+        pgeom_to_geojson(&feature.geoms[0])
+    } else {
+        json!({
+            "type": "GeometryCollection",
+            "geometries": feature.geoms.iter().map(pgeom_to_geojson).collect::<Vec<_>>(),
+        })
+    };
+    json!({
+        "type": "Feature",
+        "id": id,
+        "geometry": geometry,
+        "properties": feature.properties,
+    })
+}
+
+fn ll(p: (f64, f64)) -> [f64; 2] {
+    let (lon, lat) = merc_to_lonlat(p.0, p.1);
+    [lon, lat]
+}
+
+fn pgeom_to_geojson(geom: &PGeom) -> Value {
+    match geom {
+        PGeom::Points(pts) => {
+            if pts.len() == 1 {
+                json!({"type": "Point", "coordinates": ll(pts[0])})
+            } else {
+                json!({"type": "MultiPoint", "coordinates": pts.iter().map(|&p| ll(p)).collect::<Vec<_>>()})
+            }
+        }
+        PGeom::Lines(lines) => {
+            let lines: Vec<Vec<[f64; 2]>> = lines
+                .iter()
+                .map(|line| line.iter().map(|&p| ll(p)).collect())
+                .collect();
+            if lines.len() == 1 {
+                json!({"type": "LineString", "coordinates": lines[0]})
+            } else {
+                json!({"type": "MultiLineString", "coordinates": lines})
+            }
+        }
+        PGeom::Polygons(polys) => {
+            let polys: Vec<Vec<Vec<[f64; 2]>>> = polys
+                .iter()
+                .map(|rings| {
+                    rings
+                        .iter()
+                        .map(|ring| ring.iter().map(|&p| ll(p)).collect())
+                        .collect()
+                })
+                .collect();
+            if polys.len() == 1 {
+                json!({"type": "Polygon", "coordinates": polys[0]})
+            } else {
+                json!({"type": "MultiPolygon", "coordinates": polys})
+            }
+        }
+    }
+}
+
+fn pgeom_hit(geom: &PGeom, qx: f64, qy: f64, tol: f64) -> bool {
+    let tol2 = tol * tol;
+    match geom {
+        PGeom::Points(pts) => pts.iter().any(|&(x, y)| dist2(x, y, qx, qy) <= tol2),
+        PGeom::Lines(lines) => lines
+            .iter()
+            .any(|line| line.windows(2).any(|w| segment_dist2(w[0], w[1], qx, qy) <= tol2)),
+        PGeom::Polygons(polys) => polys.iter().any(|rings| {
+            point_in_rings(rings, qx, qy)
+                || rings.iter().any(|ring| {
+                    ring.iter()
+                        .enumerate()
+                        .any(|(i, &a)| segment_dist2(a, ring[(i + 1) % ring.len()], qx, qy) <= tol2)
+                })
+        }),
+    }
+}
+
+fn point_in_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        for i in 0..ring.len() {
+            let a = ring[i];
+            let b = ring[(i + 1) % ring.len()];
+            if (a.1 > y) != (b.1 > y) {
+                let xi = a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1);
+                if x < xi {
+                    inside = !inside;
+                }
+            }
+        }
+    }
+    inside
+}
+
+fn dist2(x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+    (x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2)
+}
+
+fn segment_dist2(a: (f64, f64), b: (f64, f64), x: f64, y: f64) -> f64 {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let len2 = dx * dx + dy * dy;
+    if len2 == 0.0 {
+        return dist2(a.0, a.1, x, y);
+    }
+    let t = (((x - a.0) * dx + (y - a.1) * dy) / len2).clamp(0.0, 1.0);
+    let px = a.0 + t * dx;
+    let py = a.1 + t * dy;
+    dist2(px, py, x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queries_inside_and_near_polygon() {
+        let square = PGeom::Polygons(vec![vec![vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]]]);
+        assert!(pgeom_hit(&square, 5.0, 5.0, 0.1));
+        assert!(pgeom_hit(&square, -0.5, 5.0, 1.0));
+        assert!(!pgeom_hit(&square, -2.0, 5.0, 0.5));
+    }
+
+    #[test]
+    fn matches_points_and_lines() {
+        let pts = PGeom::Points(vec![(1.0, 1.0)]);
+        assert!(pgeom_hit(&pts, 1.5, 1.0, 1.0));
+        assert!(!pgeom_hit(&pts, 3.0, 1.0, 1.0));
+        let line = PGeom::Lines(vec![vec![(0.0, 0.0), (10.0, 0.0)]]);
+        assert!(pgeom_hit(&line, 5.0, 0.5, 1.0));
+    }
 }
 

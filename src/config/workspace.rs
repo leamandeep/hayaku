@@ -11,6 +11,9 @@ pub const CONFIG_FILE: &str = "workspace.toml";
 
 pub const DEFAULT_TOML: &str = "# Hayaku workspace — single source of truth for this workspace.\n\
 # Add layers here; nest child layers with [[layers.layers]].\n\
+# When auth is enabled in settings.toml, data is private unless marked public:\n\
+# [access]\n\
+# public = true\n\
 #\n\
 # [[layers]]\n\
 # name = \"example\"\n\

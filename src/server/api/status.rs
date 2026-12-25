@@ -35,6 +35,16 @@ pub(crate) async fn api_status(State(state): State<Arc<AppState>>) -> Json<serde
         .read()
         .map(|s| s.cache.max_age_seconds)
         .unwrap_or(300);
+    let (max_concurrency, auth_enabled) = state
+        .settings
+        .read()
+        .map(|s| (s.server.max_concurrency, s.auth.enabled))
+        .unwrap_or((64, false));
+    let available = state
+        .limiter
+        .read()
+        .map(|s| s.available_permits())
+        .unwrap_or(max_concurrency);
     let display_path = |p: &std::path::Path| {
         p.display()
             .to_string()
@@ -55,6 +65,11 @@ pub(crate) async fn api_status(State(state): State<Arc<AppState>>) -> Json<serde
             "max": cache_max,
             "max_age_seconds": max_age,
         },
+        "concurrency": {
+            "limit": max_concurrency,
+            "in_flight": max_concurrency.saturating_sub(available),
+        },
+        "auth": { "enabled": auth_enabled },
         "uptime_seconds": state.started.elapsed().as_secs(),
     }))
 }

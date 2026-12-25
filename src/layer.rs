@@ -49,6 +49,13 @@ impl Layer {
         }
     }
 
+    pub fn as_vector(&self) -> Option<&VectorLayer> {
+        match self {
+            Self::Vector(layer) => Some(layer),
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Raster(_) => "raster",
@@ -90,7 +97,7 @@ impl Layer {
 }
 
 /// Src-over-dst alpha compositing.
-fn composite(dst: &mut RgbaImage, src: &RgbaImage) {
+pub(crate) fn composite(dst: &mut RgbaImage, src: &RgbaImage) {
     for (x, y, sp) in src.enumerate_pixels() {
         let sa = sp[3] as f32 / 255.0;
         if sa <= 0.0 {

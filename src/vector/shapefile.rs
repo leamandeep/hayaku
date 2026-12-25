@@ -1,16 +1,19 @@
 use std::path::Path;
 
-use crate::config::BoxError;
-use super::Geom;
+use serde_json::{Map, Value};
+use shapefile::dbase::FieldValue;
 
-pub(super) fn load(path: &Path) -> Result<(Vec<Geom>, Option<u16>), BoxError> {
+use crate::config::BoxError;
+use super::{Geom, RawFeature};
+
+pub(super) fn load(path: &Path) -> Result<(Vec<RawFeature>, Option<u16>), BoxError> {
     use shapefile::record::traits::HasXY;
     use shapefile::Shape;
-    let mut reader = shapefile::ShapeReader::from_path(path)
+    let mut reader = shapefile::Reader::from_path(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut raw = Vec::new();
-    for shape in reader.iter_shapes() {
-        let shape = shape?;
+    for pair in reader.iter_shapes_and_records() {
+        let (shape, record) = pair?;
         let geom = match shape {
             Shape::NullShape => None,
             Shape::Point(p) => Some(Geom::Points(vec![[p.x, p.y]])),
@@ -28,10 +31,41 @@ pub(super) fn load(path: &Path) -> Result<(Vec<Geom>, Option<u16>), BoxError> {
             Shape::Multipatch(_) => None,
         };
         if let Some(g) = geom {
-            raw.push(g);
+            let mut properties = Map::new();
+            for (name, value) in record {
+                if let Some(value) = field_to_json(value) {
+                    properties.insert(name, value);
+                }
+            }
+            raw.push(RawFeature {
+                geoms: vec![g],
+                properties,
+            });
         }
     }
     Ok((raw, epsg_from_prj(path)))
+}
+
+fn field_to_json(value: FieldValue) -> Option<Value> {
+    Some(match value {
+        FieldValue::Character(Some(s)) => Value::String(s.trim_end().to_string()),
+        FieldValue::Character(None) => Value::Null,
+        FieldValue::Numeric(Some(v)) | FieldValue::Double(v) | FieldValue::Currency(v) => {
+            serde_json::Number::from_f64(v).map(Value::Number).unwrap_or(Value::Null)
+        }
+        FieldValue::Numeric(None) => Value::Null,
+        FieldValue::Float(Some(v)) => {
+            serde_json::Number::from_f64(v as f64).map(Value::Number).unwrap_or(Value::Null)
+        }
+        FieldValue::Float(None) => Value::Null,
+        FieldValue::Logical(Some(v)) => Value::Bool(v),
+        FieldValue::Logical(None) => Value::Null,
+        FieldValue::Integer(v) => Value::from(v),
+        FieldValue::Date(Some(d)) => Value::String(d.to_string()),
+        FieldValue::Date(None) => Value::Null,
+        FieldValue::DateTime(v) => Value::from(v.to_unix_timestamp()),
+        FieldValue::Memo(s) => Value::String(s),
+    })
 }
 
 fn polyline_to_lines<P: shapefile::record::traits::HasXY>(parts: &[Vec<P>]) -> Vec<Vec<[f64; 2]>> {
@@ -50,7 +84,7 @@ fn rings_to_rings<P: shapefile::record::traits::HasXY>(
         .collect()
 }
 
-fn epsg_from_prj(shp: &std::path::Path) -> Option<u16> {
+fn epsg_from_prj(shp: &Path) -> Option<u16> {
     let wkt = std::fs::read_to_string(shp.with_extension("prj")).ok()?;
     let upper = wkt.to_ascii_uppercase();
     let mut last: Option<u16> = None;

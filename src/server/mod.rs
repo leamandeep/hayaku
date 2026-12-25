@@ -1,5 +1,6 @@
 mod admin;
 mod api;
+mod guard;
 mod preview;
 mod tiles;
 
@@ -25,6 +26,7 @@ pub struct AppState {
     pub registry: RwLock<std::collections::HashMap<String, Arc<Workspace>>>,
     pub port: u16,
     pub cache: Mutex<TileCache>,
+    pub limiter: std::sync::RwLock<Arc<tokio::sync::Semaphore>>,
     pub started: Instant,
     pub settings: std::sync::RwLock<Settings>,
     pub settings_path: PathBuf,
@@ -39,6 +41,7 @@ impl AppState {
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
+    let guard_state = state.clone();
     Router::new()
         .route("/health", get(api::health))
         .route("/api/status", get(api::api_status))
@@ -68,6 +71,14 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/workspaces/{ws}/layers/{layer}",
             axum::routing::put(api::update_layer).delete(api::delete_layer),
         )
+        .route(
+            "/api/workspaces/{ws}/layers/{layer}/style/import",
+            post(api::import_sld),
+        )
+        .route(
+            "/api/workspaces/{ws}/layers/{layer}/style/export",
+            get(api::export_sld),
+        )
         .route("/api/layers", get(api::list_layers))
         .route(
             "/api/workspaces/{ws}/upload",
@@ -76,9 +87,19 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/w/{ws}", get(preview::preview))
         .route("/w/{ws}/", get(preview::preview))
         .route("/w/{ws}/tiles/{layer}/{z}/{x}/{y}", get(tiles::tile))
+        .route("/w/{ws}/query/{layer}", get(api::query_layer))
+        .route("/ogc/{ws}", get(api::landing))
+        .route("/ogc/{ws}/collections", get(api::collections))
+        .route("/ogc/{ws}/collections/{layer}", get(api::collection))
+        .route("/ogc/{ws}/collections/{layer}/items", get(api::items))
+        .route("/ows/{ws}/wms", get(crate::ogc::wms::handle))
+        .route("/ows/{ws}/wmts", get(crate::ogc::wmts::handle))
+        .route("/ows/{ws}/wfs", get(crate::ogc::wfs::handle))
+        .route("/ows/{ws}/wcs", get(crate::ogc::wcs::handle))
         .route("/admin", get(admin::index))
         .route("/admin/", get(admin::index))
         .route("/admin/{*rest}", get(admin::path))
+        .layer(middleware::from_fn_with_state(guard_state, guard::data_guard))
         .layer(middleware::from_fn(log_request))
         .with_state(state)
 }

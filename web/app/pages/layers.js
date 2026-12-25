@@ -1,6 +1,7 @@
 import { api, ADMIN, ACCEPT_UPLOAD, uploadFiles, primaryUploadedPath, fileStem, uploadListHtml } from '../api.js';
 import { pageHeader, createDataTable, confirmDialog, showFlash } from '../ui.js';
 import { $, esc, kindBadge } from '../utils.js';
+import { styleEditorHtml, wireStyleEditor, fillStyleEditor, readStyleEditor } from '../style-editor.js';
 import { refreshHealth, refreshSearchIndex } from '../main.js';
 
 function layerRowActions(row) {
@@ -35,6 +36,7 @@ export async function renderLayers(root, query) {
           <label class="field"><span>Name</span><input name="name" required pattern="[A-Za-z0-9_-]+" placeholder="e.g. sentinel2" autocomplete="off"></label>
           <label class="field full"><span>Source</span><input name="source" required placeholder="/data/eox.tif or https://… or /data/roads.gpkg" autocomplete="off"></label>
           <label class="field"><span>CRS override (optional)</span><input name="epsg" type="number" min="1" max="65535" placeholder="e.g. 4326"><small>Only needed for vectors when the CRS cannot be detected.</small></label>
+          <div class="field"><span>Public access</span><label class="check-inline"><input type="checkbox" name="public_access"> Allow anonymous data requests</label><small>When auth is enabled, unchecked layers require credentials (workspace must also be public).</small></div>
           <div class="field full">
             <span>Upload data file (optional)</span>
             <div class="upload-row">
@@ -43,6 +45,11 @@ export async function renderLayers(root, query) {
               <span class="upload-status" id="layer-upload-status">GeoTIFF/COG (.tif, .tiff), GeoPackage, GeoJSON, Shapefile (.shp + .shx/.dbf/.prj)</span>
             </div>
             <ul class="upload-list" id="layer-upload-list" hidden></ul>
+          </div>
+          <div class="field full">
+            <span>Style (optional)</span>
+            ${styleEditorHtml({}, { idPrefix: 'new-style' })}
+            <small>Saved inline as <code>[layers.style]</code> in this workspace's <code>workspace.toml</code>.</small>
           </div>
         </div>
         <p class="form-error" id="layer-error" role="alert"></p>
@@ -61,6 +68,10 @@ export async function renderLayers(root, query) {
   const uploadStatus = $('#layer-upload-status');
   const uploadList = $('#layer-upload-list');
   const uploadHint = uploadStatus.textContent;
+  const styleEditor = form.querySelector('[data-style-editor]');
+  wireStyleEditor(styleEditor, { onError: (message) => { errorEl.textContent = message; } });
+  const styleStatus = styleEditor.querySelector('[data-style-status]');
+  const styleHint = styleStatus.textContent;
   let allLayers = [];
   let table;
 
@@ -116,6 +127,8 @@ export async function renderLayers(root, query) {
     uploadList.hidden = true;
     uploadList.innerHTML = '';
     fileInput.value = '';
+    fillStyleEditor(styleEditor, {});
+    styleStatus.textContent = styleHint;
     await refreshWorkspaceSelect();
     dialog.showModal();
     form.elements.name.focus();
@@ -130,8 +143,16 @@ export async function renderLayers(root, query) {
     const body = {
       name: form.elements.name.value.trim(),
       source: form.elements.source.value.trim(),
+      access: { public: form.elements.public_access.checked },
     };
     if (epsgRaw) body.epsg = Number(epsgRaw);
+    try {
+      const style = readStyleEditor(styleEditor);
+      if (style) body.style = style;
+    } catch (err) {
+      errorEl.textContent = err.message;
+      return;
+    }
     try {
       await api(`/workspaces/${encodeURIComponent(ws)}/layers`, { method: 'POST', body });
       dialog.close();
@@ -247,6 +268,18 @@ export async function renderLayers(root, query) {
         label: 'CRS',
         value: (r) => r.epsg || '',
         render: (r) => (r.epsg ? `EPSG:${r.epsg}` : '—'),
+      },
+      {
+        key: 'style',
+        label: 'Style',
+        value: (r) => (r.style ? JSON.stringify(r.style) : ''),
+        render: (r) => (r.style ? 'Custom' : '<span class="muted">Default</span>'),
+      },
+      {
+        key: 'access',
+        label: 'Access',
+        value: (r) => (r.access?.public ? 'public' : 'private'),
+        render: (r) => (r.access?.public ? 'Public' : '<span class="muted">Private</span>'),
       },
       {
         key: '__actions',

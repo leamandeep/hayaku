@@ -7,6 +7,7 @@ const MODULES: &[(&str, &str)] = &[
     ("api.js", include_str!("../../web/app/api.js")),
     ("utils.js", include_str!("../../web/app/utils.js")),
     ("nav.js", include_str!("../../web/app/nav.js")),
+    ("style-editor.js", include_str!("../../web/app/style-editor.js")),
     ("ui.js", include_str!("../../web/app/ui.js")),
     ("pages/welcome.js", include_str!("../../web/app/pages/welcome.js")),
     ("pages/status.js", include_str!("../../web/app/pages/status.js")),
@@ -19,6 +20,7 @@ const MODULES: &[(&str, &str)] = &[
     ("pages/stores.js", include_str!("../../web/app/pages/stores.js")),
     ("pages/preview.js", include_str!("../../web/app/pages/preview.js")),
     ("pages/logs.js", include_str!("../../web/app/pages/logs.js")),
+    ("pages/services.js", include_str!("../../web/app/pages/services.js")),
 ];
 
 pub(super) async fn index() -> Html<&'static str> {

@@ -27,13 +27,13 @@ export const NAV = [
   {
     section: 'Services',
     items: [
-      { label: 'WMS', path: '/services/wms', phase: 4, desc: 'Web Map Service settings.' },
-      { label: 'WFS', path: '/services/wfs', phase: 4, desc: 'Web Feature Service settings.' },
-      { label: 'WCS', path: '/services/wcs', phase: 4, desc: 'Web Coverage Service settings.' },
-      { label: 'WMTS', path: '/services/wmts', phase: 4, desc: 'Web Map Tile Service settings.' },
+      { label: 'WMS', path: '/services/wms', desc: 'Web Map Service.' },
+      { label: 'WFS', path: '/services/wfs', desc: 'Web Feature Service.' },
+      { label: 'WCS', path: '/services/wcs', desc: 'Web Coverage Service.' },
+      { label: 'WMTS', path: '/services/wmts', desc: 'Web Map Tile Service.' },
       { label: 'WPS', path: '/services/wps', phase: 4, desc: 'Web Processing Service settings.' },
       { label: 'CSW', path: '/services/csw', phase: 4, desc: 'Catalogue Service for the Web settings.' },
-      { label: 'OGC API - Features', path: '/services/ogcapi', phase: 4, desc: 'OGC API Features settings.' },
+      { label: 'OGC API - Features', path: '/services/ogcapi', desc: 'OGC API Features.' },
     ],
   },
   {

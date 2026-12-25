@@ -13,6 +13,7 @@ import { renderLayerGroups } from './pages/layer-groups.js';
 import { renderStores } from './pages/stores.js';
 import { renderPreview } from './pages/preview.js';
 import { renderLogs } from './pages/logs.js';
+import { servicePage } from './pages/services.js';
 
 export function refreshHealth() {
   api('/status')
@@ -41,6 +42,11 @@ export async function refreshSearchIndex() {
     { label: 'Stores', path: '/data/stores' },
     { label: 'Layers', path: '/data/layers' },
     { label: 'Layer Groups', path: '/data/layer-groups' },
+    { label: 'WMS', path: '/services/wms' },
+    { label: 'WMTS', path: '/services/wmts' },
+    { label: 'WFS', path: '/services/wfs' },
+    { label: 'WCS', path: '/services/wcs' },
+    { label: 'OGC API - Features', path: '/services/ogcapi' },
     { label: 'About Hayaku', path: '/about' },
   ];
   const entries = staticEntries.map((e) => ({ value: e.label, path: e.path }));
@@ -164,6 +170,11 @@ const PAGES = {
   '/data/layers': renderLayers,
   '/data/layer-groups': renderLayerGroups,
   '/data/preview': renderPreview,
+  '/services/wms': servicePage('wms'),
+  '/services/wmts': servicePage('wmts'),
+  '/services/wfs': servicePage('wfs'),
+  '/services/wcs': servicePage('wcs'),
+  '/services/ogcapi': servicePage('ogcapi'),
 };
 
 async function renderRoute() {

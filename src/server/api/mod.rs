@@ -1,14 +1,20 @@
+mod features;
 mod layers;
 mod logs;
+mod query;
 mod settings;
 mod status;
+mod style;
 mod upload;
 mod workspaces;
 
+pub(crate) use features::*;
 pub(crate) use layers::*;
+pub(crate) use query::*;
 pub(crate) use logs::*;
 pub(crate) use settings::*;
 pub(crate) use status::*;
+pub(crate) use style::*;
 pub(crate) use upload::*;
 pub(crate) use workspaces::*;
 pub use settings::reload_settings;

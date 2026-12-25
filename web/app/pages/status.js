@@ -12,7 +12,9 @@ function runtimeHtml(status) {
     <div class="kv-item"><span class="label">Layers</span><span class="value">${status.layer_count}</span></div>
     <div class="kv-item"><span class="label">Workspace folder</span><span class="value mono">${esc(status.workspace_dir)}</span></div>
     <div class="kv-item"><span class="label">Settings file</span><span class="value mono">${esc(status.settings_file || 'settings.toml')}</span></div>
-    <div class="kv-item"><span class="label">Tile cache</span><span class="value">${status.cache.entries} / ${status.cache.max} tiles · max-age ${status.cache.max_age_seconds ?? 300}s</span></div>`;
+    <div class="kv-item"><span class="label">Tile cache</span><span class="value">${status.cache.entries} / ${status.cache.max} tiles · max-age ${status.cache.max_age_seconds ?? 300}s</span></div>
+    <div class="kv-item"><span class="label">Concurrency</span><span class="value">${status.concurrency?.in_flight ?? 0} / ${status.concurrency?.limit ?? '—'} data requests</span></div>
+    <div class="kv-item"><span class="label">Authentication</span><span class="value">${status.auth?.enabled ? 'Enabled' : 'Disabled'}</span></div>`;
 }
 
 export async function renderStatus(root) {

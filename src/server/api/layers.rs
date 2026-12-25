@@ -77,6 +77,8 @@ fn collect_layer_infos(
             "depth": depth,
             "group": is_group,
             "children": lc.layers.len(),
+            "style": lc.style,
+            "access": lc.access,
         }));
         collect_layer_infos(ws, &lc.layers, Some(&lc.name), depth + 1, out);
     }
@@ -89,6 +91,10 @@ pub(crate) struct NewLayer {
     source: String,
     #[serde(default)]
     epsg: Option<u16>,
+    #[serde(default)]
+    style: Option<crate::config::StyleConfig>,
+    #[serde(default)]
+    access: Option<crate::config::AccessConfig>,
     #[serde(default)]
     parent: Option<String>,
     #[serde(default)]
@@ -137,6 +143,8 @@ pub(crate) async fn create_layer(
             source: String::new(),
             epsg: None,
             layers: children,
+            style: None,
+            access: body.access.unwrap_or_default(),
         };
         match Config::parent_layers_mut(&mut cfg.layers, body.parent.as_deref()) {
             Ok(parent) => parent.push(group),
@@ -151,6 +159,8 @@ pub(crate) async fn create_layer(
             source: body.source,
             epsg: body.epsg,
             layers: Vec::new(),
+            style: body.style,
+            access: body.access.unwrap_or_default(),
         };
         match Config::parent_layers_mut(&mut cfg.layers, body.parent.as_deref()) {
             Ok(parent) => parent.push(layer),
@@ -169,6 +179,19 @@ pub(crate) struct UpdateLayer {
     source: String,
     #[serde(default)]
     epsg: Option<u16>,
+    /// Missing field keeps the existing style; explicit `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    style: Option<Option<crate::config::StyleConfig>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    access: Option<Option<crate::config::AccessConfig>>,
+}
+
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 pub(crate) async fn update_layer(
@@ -199,6 +222,12 @@ pub(crate) async fn update_layer(
     layer.name = body.name;
     layer.source = body.source;
     layer.epsg = body.epsg;
+    if let Some(style) = body.style {
+        layer.style = style;
+    }
+    if let Some(access) = body.access {
+        layer.access = access.unwrap_or_default();
+    }
     match save_workspace_config(&state, &ws_name, cfg).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err((status, msg)) => (status, msg).into_response(),

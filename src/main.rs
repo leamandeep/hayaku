@@ -2,7 +2,9 @@ mod config;
 mod crs;
 mod layer;
 mod logs;
+mod ogc;
 mod server;
+mod sld;
 mod vector;
 mod tiles;
 
@@ -67,6 +69,9 @@ async fn main() -> Result<(), BoxError> {
         registry: RwLock::new(initial),
         port,
         cache: std::sync::Mutex::new(TileCache::new(settings.cache.max_tiles)),
+        limiter: std::sync::RwLock::new(Arc::new(tokio::sync::Semaphore::new(
+            settings.server.max_concurrency,
+        ))),
         started: std::time::Instant::now(),
         settings: std::sync::RwLock::new(settings),
         settings_path,

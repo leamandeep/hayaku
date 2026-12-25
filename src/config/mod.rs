@@ -19,8 +19,23 @@ pub fn resolve_source(base_dir: &Path, source: &str) -> PathBuf {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AccessConfig {
+    /// When false, data requests require auth (once auth is enabled in settings.toml).
+    #[serde(default)]
+    pub public: bool,
+}
+
+impl AccessConfig {
+    fn is_default(&self) -> bool {
+        !self.public
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default, skip_serializing_if = "AccessConfig::is_default")]
+    pub access: AccessConfig,
     #[serde(default)]
     pub layers: Vec<LayerConfig>,
 }
@@ -36,6 +51,34 @@ pub struct LayerConfig {
     /// Child layers: when present this entry is a group layer that can nest rasters, vectors and more groups.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<LayerConfig>,
+    /// Optional declarative vector style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<StyleConfig>,
+    #[serde(default, skip_serializing_if = "AccessConfig::is_default")]
+    pub access: AccessConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct StyleConfig {
+    /// Fill colour as `#rgb`, `#rrggbb` or `#rrggbbaa`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    /// Stroke/line/point colour as `#rgb`, `#rrggbb` or `#rrggbbaa`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<String>,
+    /// Line width in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    /// Extra opacity multiplier, 0..=1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_zoom: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_zoom: Option<u32>,
+    /// Feature property to draw as a label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl Config {
@@ -118,6 +161,19 @@ pub fn find_layer<'a>(layers: &'a mut Vec<LayerConfig>, name: &str) -> Option<&'
     None
 }
 
+/// Read-only lookup of a layer anywhere in the tree.
+pub fn find_layer_ref<'a>(layers: &'a [LayerConfig], name: &str) -> Option<&'a LayerConfig> {
+    for layer in layers {
+        if layer.name == name {
+            return Some(layer);
+        }
+        if let Some(found) = find_layer_ref(&layer.layers, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn validate_layer(layer: &LayerConfig, seen: &mut HashSet<String>) -> Result<(), BoxError> {
     if layer.name.is_empty()
         || !layer
@@ -140,6 +196,19 @@ fn validate_layer(layer: &LayerConfig, seen: &mut HashSet<String>) -> Result<(),
         }
     } else if layer.source.is_empty() {
         return Err(format!("layer {:?} needs a source or child layers", layer.name).into());
+    }
+    if let Some(style) = &layer.style {
+        if style.width.is_some_and(|w| !w.is_finite() || w <= 0.0) {
+            return Err(format!("layer {:?}: style.width must be greater than 0", layer.name).into());
+        }
+        if style.opacity.is_some_and(|o| !(0.0..=1.0).contains(&o)) {
+            return Err(format!("layer {:?}: style.opacity must be between 0 and 1", layer.name).into());
+        }
+        if let (Some(min), Some(max)) = (style.min_zoom, style.max_zoom) {
+            if min > max {
+                return Err(format!("layer {:?}: style.min_zoom cannot exceed style.max_zoom", layer.name).into());
+            }
+        }
     }
     Ok(())
 }

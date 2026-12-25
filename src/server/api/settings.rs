@@ -24,6 +24,11 @@ pub fn reload_settings(state: &AppState) -> bool {
             return false;
         }
     };
+    let old_concurrency = state
+        .settings
+        .read()
+        .ok()
+        .map(|s| s.server.max_concurrency);
     let changed = {
         let mut current = match state.settings.write() {
             Ok(guard) => guard,
@@ -37,6 +42,13 @@ pub fn reload_settings(state: &AppState) -> bool {
         }
     };
     if changed {
+        if old_concurrency != Some(new_settings.server.max_concurrency) {
+            if let Ok(mut limiter) = state.limiter.write() {
+                *limiter = Arc::new(tokio::sync::Semaphore::new(
+                    new_settings.server.max_concurrency,
+                ));
+            }
+        }
         if new_settings.server.port != state.port {
             tracing::warn!(
                 current = state.port,
@@ -50,6 +62,8 @@ pub fn reload_settings(state: &AppState) -> bool {
         tracing::info!(
             max_tiles = new_settings.cache.max_tiles,
             max_age_seconds = new_settings.cache.max_age_seconds,
+            max_concurrency = new_settings.server.max_concurrency,
+            auth_enabled = new_settings.auth.enabled,
             "settings.toml reloaded"
         );
     }
