@@ -14,7 +14,10 @@ pub(super) async fn data_guard(
     next: Next,
 ) -> Response {
     let path = req.uri().path().to_string();
-    let is_data = path.starts_with("/w/") || path.starts_with("/ogc/") || path.starts_with("/ows/");
+    let is_data = path.starts_with("/w/")
+        || path.starts_with("/tms/")
+        || path.starts_with("/ogc/")
+        || path.starts_with("/ows/");
     if !is_data {
         return next.run(req).await;
     }
@@ -25,6 +28,7 @@ pub(super) async fn data_guard(
         .map(|s| s.auth.enabled)
         .unwrap_or(false);
     if auth_enabled && !is_public(&state, &path).await && !authorized(&state, req.headers()) {
+        state.metrics.auth_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Basic realm=\"Hayaku\"")],
@@ -89,6 +93,12 @@ fn route_target(path: &str) -> (&str, Option<&str>) {
         };
         return (ws, layer);
     }
+    if let Some(rest) = path.strip_prefix("/tms/") {
+        let parts: Vec<&str> = rest.split('/').collect();
+        let ws = parts.first().copied().unwrap_or("");
+        let layer = parts.get(1).copied();
+        return (ws, layer);
+    }
     if let Some(rest) = path.strip_prefix("/ogc/") {
         let parts: Vec<&str> = rest.split('/').collect();
         let ws = parts.first().copied().unwrap_or("");
@@ -137,9 +147,6 @@ fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
             .strip_prefix("Basic ")
             .or_else(|| value.strip_prefix("basic "))
         {
-            if auth.password.is_empty() {
-                return false;
-            }
             let Some(decoded) = decode_base64(encoded.trim()) else {
                 return false;
             };
@@ -147,9 +154,14 @@ fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
             let Some((user, pass)) = decoded.split_once(':') else {
                 return false;
             };
-            let user_ok = constant_time_eq(auth.username.as_bytes(), user.as_bytes());
-            let pass_ok = constant_time_eq(auth.password.as_bytes(), pass.as_bytes());
-            return user_ok && pass_ok;
+            if !pass.is_empty() && !auth.password.is_empty() {
+                let user_ok = constant_time_eq(auth.username.as_bytes(), user.as_bytes());
+                let pass_ok = constant_time_eq(auth.password.as_bytes(), pass.as_bytes());
+                if user_ok && pass_ok {
+                    return true;
+                }
+            }
+            return crate::accounts::verify_account(&state.auth_db_path(), user, pass);
         }
     }
     false

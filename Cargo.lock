@@ -705,6 +705,7 @@ dependencies = [
  "object_store",
  "proj4rs",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

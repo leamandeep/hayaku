@@ -285,6 +285,13 @@ code {
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
+  text-decoration: none;
+}
+
+.user-chip:hover,
+.user-chip:focus-visible {
+  border-color: rgba(251, 252, 247, 0.5);
+  color: #fbfcf7;
 }
 
 /* ---------- Sidebar ---------- */

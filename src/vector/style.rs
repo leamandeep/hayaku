@@ -57,6 +57,14 @@ impl RenderStyle {
     }
 }
 
+/// Effective fill/stroke/label for a legend swatch.
+pub(crate) fn legend_colors(
+    cfg: Option<&StyleConfig>,
+) -> Result<([u8; 4], [u8; 4], Option<String>), BoxError> {
+    let style = RenderStyle::from_config(cfg)?;
+    Ok((style.fill, style.stroke, style.label))
+}
+
 pub(crate) fn parse_color(raw: &str, field: &str) -> Result<[u8; 4], BoxError> {
     let hex = raw.trim().trim_start_matches('#');
     let digits: Vec<u8> = hex

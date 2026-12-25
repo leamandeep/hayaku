@@ -5,6 +5,7 @@ mod preview;
 mod tiles;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -21,6 +22,16 @@ use crate::config::workspace::Workspace;
 pub use api::reload_settings;
 pub use crate::tiles::cache::TileCache;
 
+/// Process-lifetime counters exposed at `/metrics`.
+#[derive(Default)]
+pub struct Metrics {
+    pub requests: AtomicU64,
+    pub tile_cache_hits: AtomicU64,
+    pub tile_cache_misses: AtomicU64,
+    pub tiles_rendered: AtomicU64,
+    pub auth_failures: AtomicU64,
+}
+
 pub struct AppState {
     pub root: PathBuf,
     pub registry: RwLock<std::collections::HashMap<String, Arc<Workspace>>>,
@@ -30,6 +41,7 @@ pub struct AppState {
     pub started: Instant,
     pub settings: std::sync::RwLock<Settings>,
     pub settings_path: PathBuf,
+    pub metrics: Metrics,
 }
 
 impl AppState {
@@ -38,10 +50,31 @@ impl AppState {
             cache.clear();
         }
     }
+
+    /// Resolve the configured account database path against the workspaces root.
+    pub fn auth_db_path(&self) -> PathBuf {
+        let configured = self
+            .settings
+            .read()
+            .map(|s| s.auth.database.trim().to_string())
+            .unwrap_or_default();
+        let configured = if configured.is_empty() {
+            "auth.sqlite".to_string()
+        } else {
+            configured
+        };
+        let path = PathBuf::from(&configured);
+        if path.is_absolute() {
+            path
+        } else {
+            self.root.join(path)
+        }
+    }
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
     let guard_state = state.clone();
+    let log_state = state.clone();
     Router::new()
         .route("/health", get(api::health))
         .route("/api/status", get(api::api_status))
@@ -51,6 +84,18 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(api::get_settings_config).put(api::put_settings_config),
         )
         .route("/api/logs", get(api::get_logs))
+        .route("/api/cache", get(tiles::cache_status).delete(tiles::cache_clear))
+        .route(
+            "/api/cache/{ws}/{layer}",
+            axum::routing::delete(tiles::cache_clear_layer),
+        )
+        .route("/api/cache/seed", post(tiles::cache_seed))
+        .route("/metrics", get(api::metrics))
+        .route(
+            "/api/accounts",
+            get(api::list_accounts).post(api::create_account),
+        )
+        .route("/api/accounts/login", post(api::login_account))
         .route(
             "/api/workspaces",
             get(api::list_workspaces).post(api::create_workspace),
@@ -87,6 +132,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/w/{ws}", get(preview::preview))
         .route("/w/{ws}/", get(preview::preview))
         .route("/w/{ws}/tiles/{layer}/{z}/{x}/{y}", get(tiles::tile))
+        .route("/tms/{ws}/{layer}/{z}/{x}/{y}", get(tiles::tms_tile))
         .route("/w/{ws}/query/{layer}", get(api::query_layer))
         .route("/ogc/{ws}", get(api::landing))
         .route("/ogc/{ws}/collections", get(api::collections))
@@ -100,16 +146,22 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/", get(admin::index))
         .route("/admin/{*rest}", get(admin::path))
         .layer(middleware::from_fn_with_state(guard_state, guard::data_guard))
-        .layer(middleware::from_fn(log_request))
+        .layer(middleware::from_fn_with_state(log_state, log_request))
         .with_state(state)
 }
 
-async fn log_request(req: Request, next: Next) -> Response {
+async fn log_request(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    state.metrics.requests.fetch_add(1, Ordering::Relaxed);
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let response = next.run(req).await;
     let status = response.status().as_u16();
     let quiet = path.starts_with("/w/")
+        || path.starts_with("/tms/")
         || path.starts_with("/admin/app/")
         || path == "/admin/styles.css";
     if quiet {

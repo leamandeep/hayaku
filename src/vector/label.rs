@@ -8,7 +8,7 @@ const SCALE: u32 = 2;
 const SPACING: u32 = 1;
 
 /// Draw a tiny uppercase ASCII label. Unknown characters are skipped.
-pub(super) fn draw(img: &mut RgbaImage, x: u32, y: u32, text: &str, color: [u8; 4]) {
+pub(crate) fn draw(img: &mut RgbaImage, x: u32, y: u32, text: &str, color: [u8; 4]) {
     let mut cursor = x;
     for ch in text.chars().take(32) {
         let Some(bits) = glyph(ch.to_ascii_uppercase()) else {

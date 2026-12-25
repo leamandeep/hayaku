@@ -16,13 +16,16 @@ max_concurrency = 64\n\
 [cache]\n\
 max_tiles = 512\n\
 max_age_seconds = 300\n\
+disk_max_mb = 128\n\
 \n\
 # Enable to require Basic auth or an API key on non-public data requests.\n\
 [auth]\n\
 enabled = false\n\
 username = \"admin\"\n\
 password = \"\"\n\
-api_keys = []\n";
+api_keys = []\n\
+# SQLite database for local accounts (relative paths resolve under the workspaces root).\n\
+database = \"auth.sqlite\"\n";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -50,6 +53,10 @@ fn default_max_age() -> u64 {
     300
 }
 
+fn default_disk_max_mb() -> u64 {
+    128
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerSettings {
     #[serde(default = "default_port")]
@@ -67,6 +74,10 @@ impl Default for ServerSettings {
     }
 }
 
+fn default_auth_database() -> String {
+    "auth.sqlite".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthSettings {
     #[serde(default)]
@@ -77,6 +88,8 @@ pub struct AuthSettings {
     pub password: String,
     #[serde(default)]
     pub api_keys: Vec<String>,
+    #[serde(default = "default_auth_database")]
+    pub database: String,
 }
 
 impl Default for AuthSettings {
@@ -86,6 +99,7 @@ impl Default for AuthSettings {
             username: "admin".into(),
             password: String::new(),
             api_keys: Vec::new(),
+            database: default_auth_database(),
         }
     }
 }
@@ -96,6 +110,9 @@ pub struct CacheSettings {
     pub max_tiles: usize,
     #[serde(default = "default_max_age")]
     pub max_age_seconds: u64,
+    /// Disk tile cache cap in MiB; 0 disables the disk cache.
+    #[serde(default = "default_disk_max_mb")]
+    pub disk_max_mb: u64,
 }
 
 impl Default for CacheSettings {
@@ -103,6 +120,7 @@ impl Default for CacheSettings {
         Self {
             max_tiles: default_max_tiles(),
             max_age_seconds: default_max_age(),
+            disk_max_mb: default_disk_max_mb(),
         }
     }
 }
@@ -130,9 +148,8 @@ impl Settings {
             if settings.auth.username.trim().is_empty() {
                 return Err("settings.toml: auth.enabled requires auth.username".into());
             }
-            let has_key = settings.auth.api_keys.iter().any(|k| !k.trim().is_empty());
-            if settings.auth.password.is_empty() && !has_key {
-                return Err("settings.toml: auth.enabled requires auth.password or at least one auth.api_keys entry".into());
+            if settings.auth.database.trim().is_empty() {
+                return Err("settings.toml: auth.database must not be empty".into());
             }
         }
         Ok(settings)

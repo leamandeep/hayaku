@@ -84,6 +84,7 @@ pub(crate) struct ItemsQuery {
     bbox: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
+    f: Option<String>,
 }
 
 pub(crate) async fn items(
@@ -111,6 +112,17 @@ pub(crate) async fn items(
     let limit = params.limit.unwrap_or(10).min(1000);
     let offset = params.offset.unwrap_or(0);
     let (matched, features) = vector.feature_collection(bbox, offset, limit);
+    if params.f.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("csv")) {
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (header::CONTENT_DISPOSITION, "inline".to_string()),
+            ],
+            vector.features_csv(&features),
+        )
+            .into_response();
+    }
     json_response(
         StatusCode::OK,
         "application/geo+json",

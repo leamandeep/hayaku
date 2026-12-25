@@ -14,6 +14,7 @@ import { renderStores } from './pages/stores.js';
 import { renderPreview } from './pages/preview.js';
 import { renderLogs } from './pages/logs.js';
 import { servicePage } from './pages/services.js';
+import { renderAccounts, signedInUser, applySignedInUser } from './pages/accounts.js';
 
 export function refreshHealth() {
   api('/status')
@@ -175,6 +176,7 @@ const PAGES = {
   '/services/wfs': servicePage('wfs'),
   '/services/wcs': servicePage('wcs'),
   '/services/ogcapi': servicePage('ogcapi'),
+  '/security/users': renderAccounts,
 };
 
 async function renderRoute() {
@@ -216,6 +218,7 @@ async function renderRoute() {
 }
 
 setupTopbar();
+applySignedInUser(signedInUser());
 refreshHealth();
 refreshSearchIndex();
 renderRoute();

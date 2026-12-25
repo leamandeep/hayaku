@@ -94,6 +94,20 @@ export async function renderLayerEdit(root, ws, name, query) {
             <span class="upload-status" id="sld-status">SLD is converted to <code>[layers.style]</code> in <code>workspace.toml</code>.</span>
           </div>
           <p class="muted small">Applies to vector layers. Raster contrast handling stays automatic.</p>
+          <h3>Output</h3>
+          <p class="muted">Endpoints serving this layer. Open them directly or use them in a client.</p>
+          <div class="kv-grid">
+            <div class="kv-item"><span class="label">XYZ tiles</span><span class="value mono"><a href="/w/${encodeURIComponent(ws)}/tiles/${encodeURIComponent(layer.name)}/{z}/{x}/{y}.png" target="_blank" rel="noopener">/w/${esc(ws)}/tiles/${esc(layer.name)}/{z}/{x}/{y}.png</a></span></div>
+            <div class="kv-item"><span class="label">WMS GetMap</span><span class="value mono"><a href="/ows/${encodeURIComponent(ws)}/wms?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=${encodeURIComponent(layer.name)}&FORMAT=image%2Fpng&CRS=EPSG%3A3857&BBOX=0,0,20037508,20037508&SRS=EPSG%3A3857&WIDTH=256&HEIGHT=256&STYLES=" target="_blank" rel="noopener">/ows/${esc(ws)}/wms</a></span></div>
+            <div class="kv-item"><span class="label">WMTS GetTile</span><span class="value mono">/ows/${esc(ws)}/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${esc(layer.name)}&STYLE=default&TILEMATRIXSET=WebMercatorQuad&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png</span></div>
+            ${
+              layer.kind === 'vector'
+                ? `<div class="kv-item"><span class="label">GeoJSON</span><span class="value mono"><a href="/ogc/${encodeURIComponent(ws)}/collections/${encodeURIComponent(layer.name)}/items" target="_blank" rel="noopener">/ogc/${esc(ws)}/collections/${esc(layer.name)}/items</a></span></div>
+            <div class="kv-item"><span class="label">CSV</span><span class="value mono"><a href="/ogc/${encodeURIComponent(ws)}/collections/${encodeURIComponent(layer.name)}/items?f=csv" target="_blank" rel="noopener">/ogc/${esc(ws)}/collections/${esc(layer.name)}/items?f=csv</a></span></div>
+            <div class="kv-item"><span class="label">WFS GetFeature</span><span class="value mono"><a href="/ows/${encodeURIComponent(ws)}/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=${encodeURIComponent(layer.name)}&OUTPUTFORMAT=application%2Fgeo%2Bjson" target="_blank" rel="noopener">/ows/${esc(ws)}/wfs</a></span></div>`
+                : `<div class="kv-item"><span class="label">WCS GetCoverage</span><span class="value mono"><a href="/ows/${encodeURIComponent(ws)}/wcs?SERVICE=WCS&VERSION=1.0.0&REQUEST=GetCoverage&COVERAGE=${encodeURIComponent(layer.name)}&CRS=EPSG%3A3857&BBOX=0,0,20037508,20037508&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng" target="_blank" rel="noopener">/ows/${esc(ws)}/wcs</a></span></div>`
+            }
+          </div>
           <h3>Publication</h3>
           <div class="kv-grid">
             <div class="kv-item"><span class="label">Style source</span><span class="value">${layer.style ? 'Custom <code>[layers.style]</code>' : 'Built-in default'}</span></div>

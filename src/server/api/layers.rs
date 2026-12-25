@@ -253,4 +253,3 @@ pub(crate) async fn delete_layer(
         Err((status, msg)) => (status, msg).into_response(),
     }
 }
-

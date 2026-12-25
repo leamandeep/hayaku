@@ -5,3 +5,6 @@ tile.png
 .pi/
 .impeccable/
 workspaces/test/
+tile-cache/
+
+.shirube/

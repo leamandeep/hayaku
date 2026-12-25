@@ -162,7 +162,20 @@ fn get_feature(
         .get("OUTPUTFORMAT")
         .map(String::as_str)
         .unwrap_or("application/gml+xml; version=3.2");
-    if output.to_ascii_lowercase().contains("json") {
+    let output_lower = output.to_ascii_lowercase();
+    if output_lower.contains("csv") {
+        let csv = vector.features_csv(&features);
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (header::CONTENT_DISPOSITION, "inline".to_string()),
+            ],
+            csv,
+        )
+            .into_response();
+    }
+    if output_lower.contains("json") {
         return (
             StatusCode::OK,
             [

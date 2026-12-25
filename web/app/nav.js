@@ -59,7 +59,7 @@ export const NAV = [
     items: [
       { label: 'Settings', path: '/security/settings', phase: 5, desc: 'Security configuration.' },
       { label: 'Authentication', path: '/security/authentication', phase: 5, desc: 'Authentication providers.' },
-      { label: 'Users & Groups', path: '/security/users', phase: 5, desc: 'Users, groups and roles.' },
+      { label: 'Users & Accounts', path: '/security/users', desc: 'Local accounts and account database.' },
       { label: 'Data Rules', path: '/security/data-rules', phase: 5, desc: 'Layer and workspace access rules.' },
     ],
   },

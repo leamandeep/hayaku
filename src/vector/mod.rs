@@ -6,7 +6,7 @@ use crate::crs::{lonlat_to_merc, merc_to_lonlat, Crs, WEB_MERC_MAX};
 
 mod geojson;
 mod gpkg;
-mod label;
+pub(crate) mod label;
 mod shapefile;
 pub(crate) mod style;
 
@@ -267,6 +267,44 @@ impl VectorLayer {
             }
         }
         items
+    }
+
+    /// Render a set of GeoJSON features (as returned by `feature_collection`) as CSV.
+    pub fn features_csv(&self, features: &[Value]) -> String {
+        let columns: Vec<String> = self.property_schema().into_iter().map(|(name, _)| name).collect();
+        let mut out = columns
+            .iter()
+            .map(|c| csv_field(c))
+            .collect::<Vec<_>>()
+            .join(",");
+        out.push('\n');
+        for feature in features {
+            let props = feature.get("properties").and_then(Value::as_object);
+            let row = columns
+                .iter()
+                .map(|column| {
+                    let value = props.and_then(|p| p.get(column)).unwrap_or(&Value::Null);
+                    let text = match value {
+                        Value::Null => String::new(),
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    csv_field(&text)
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            out.push_str(&row);
+            out.push('\n');
+        }
+        out
+    }
+}
+
+fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
     }
 }
 

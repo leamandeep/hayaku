@@ -1,7 +1,13 @@
-
 [server]
 port = 3000
 
 [cache]
-max_tiles = 512
+max_tiles = 1024
 max_age_seconds = 300
+
+[auth]
+enabled = false
+username = "admin"
+password = ""
+api_keys = []
+database = "auth.sqlite"

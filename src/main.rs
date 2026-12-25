@@ -1,3 +1,4 @@
+mod accounts;
 mod config;
 mod crs;
 mod layer;
@@ -75,6 +76,7 @@ async fn main() -> Result<(), BoxError> {
         started: std::time::Instant::now(),
         settings: std::sync::RwLock::new(settings),
         settings_path,
+        metrics: crate::server::Metrics::default(),
     });
 
     spawn_workspace_watcher(state.clone())?;
@@ -90,7 +92,14 @@ fn spawn_workspace_watcher(state: Arc<AppState>) -> Result<(), BoxError> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut watcher = notify::recommended_watcher(
         move |res: Result<notify::Event, notify::Error>| {
-            if res.is_ok() {
+            let Ok(event) = res else { return };
+            // Only config files matter for live reload; ignore tile-cache/data writes.
+            let relevant = event.paths.iter().any(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name == "workspace.toml" || name == "settings.toml")
+            });
+            if relevant {
                 let _ = tx.send(());
             }
         },
