@@ -14,6 +14,45 @@ Hayaku is a lightweight, pure-Rust alternative to GeoServer. Each workspace is a
 
 Same Docker host, same data, default settings. Hayaku wins on vector WFS (~74x lower p50), startup (~10x faster), memory (~4.2x less) and image size (~7.2x smaller). GeoServer is faster on raster WMS (61.6 vs 75.6 ms p50). Full method and tables: [`docs/benchmark-geoserver.md`](docs/benchmark-geoserver.md).
 
+## Install
+
+Download the archive for your OS from [GitHub Releases](https://github.com/leamandeep/hayaku/releases/latest). No Rust toolchain needed.
+
+| OS | Asset |
+|---|---|
+| Windows x64 | `hayaku-x86_64-pc-windows-msvc.zip` |
+| Linux x64 | `hayaku-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS arm64 | `hayaku-aarch64-apple-darwin.tar.gz` |
+
+Or grab it from the command line.
+
+**PowerShell (Windows)**
+
+```powershell
+$ProgressPreference = 'SilentlyContinue'
+irm "https://github.com/leamandeep/hayaku/releases/latest/download/hayaku-x86_64-pc-windows-msvc.zip" -OutFile "$env:TEMP\hayaku.zip"
+Expand-Archive "$env:TEMP\hayaku.zip" -DestinationPath "$env:LOCALAPPDATA\hayaku" -Force
+& "$env:LOCALAPPDATA\hayaku\hayaku.exe"
+```
+
+**curl (Linux)**
+
+```bash
+curl -fL -o hayaku.tar.gz https://github.com/leamandeep/hayaku/releases/latest/download/hayaku-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf hayaku.tar.gz
+./hayaku
+```
+
+**curl (macOS arm64)**
+
+```bash
+curl -fL -o hayaku.tar.gz https://github.com/leamandeep/hayaku/releases/latest/download/hayaku-aarch64-apple-darwin.tar.gz
+tar -xzf hayaku.tar.gz
+./hayaku
+```
+
+The first run creates `~/.hayaku` and starts the admin UI at <http://localhost:3000/admin>.
+
 ## Run
 
 ```bash
