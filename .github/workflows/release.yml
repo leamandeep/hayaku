@@ -17,29 +17,40 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            target: x86_64-pc-windows-msvc
             asset: hayaku-x86_64-pc-windows-msvc.zip
           - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
             asset: hayaku-x86_64-unknown-linux-gnu.tar.gz
-          - os: macos-15
+          # Intel runner cross-compiling for Apple Silicon, because GitHub's
+          # arm64 macOS runners are short of capacity.
+          - os: macos-15-intel
+            target: aarch64-apple-darwin
             asset: hayaku-aarch64-apple-darwin.tar.gz
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null
-          Compress-Archive -Path target/release/hayaku.exe -DestinationPath "artifacts/${{ matrix.asset }}"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/hayaku.exe" -DestinationPath "artifacts/${{ matrix.asset }}"
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
         run: |
           mkdir -p artifacts
-          tar -czf "artifacts/${{ matrix.asset }}" -C target/release hayaku
+          tar -czf "artifacts/${{ matrix.asset }}" -C "target/${{ matrix.target }}/release" hayaku
 
       - uses: softprops/action-gh-release@v2
         with:
