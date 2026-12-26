@@ -8,3 +8,6 @@ workspaces/test/
 tile-cache/
 
 .shirube/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

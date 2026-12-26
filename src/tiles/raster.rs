@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_tiff::metadata::cache::ReadaheadMetadataCache;
@@ -8,6 +7,7 @@ use async_tiff::tags::{PlanarConfiguration, SampleFormat};
 use async_tiff::{TIFF, TypedArray};
 use image::RgbaImage;
 use object_store::local::LocalFileSystem;
+use rayon::prelude::*;
 
 use crate::config::{resolve_source, BoxError, LayerConfig};
 use crate::crs::Crs;
@@ -202,20 +202,36 @@ impl RasterLayer {
         let my0 = crate::crs::WEB_MERC_MAX - WORLD * (y as f64 + 1.0) / n;
 
         let size = TILE_SIZE as usize;
-        let mut merc_pts = Vec::with_capacity(size * size);
-        for oy in 0..size {
-            let ty = my1 - (oy as f64 + 0.5) / size as f64 * (my1 - my0);
-            for ox in 0..size {
-                let tx = mx0 + (ox as f64 + 0.5) / size as f64 * (mx1 - mx0);
-                merc_pts.push((tx, ty));
-            }
-        }
-        self.crs.from_mercator_batch(&mut merc_pts);
-
         // Base image pixel coordinate of each output pixel center.
         let mut base_coords: Vec<(f64, f64)> = Vec::with_capacity(size * size);
-        for &(sx, sy) in &merc_pts {
-            base_coords.push(self.affine.inverse(sx, sy));
+        if self.epsg == 4326 {
+            // EPSG:4326 is separable: lon depends only on x, lat only on y.
+            let lons: Vec<f64> = (0..size)
+                .map(|ox| {
+                    let tx = mx0 + (ox as f64 + 0.5) / size as f64 * (mx1 - mx0);
+                    crate::crs::merc_to_lonlat(tx, 0.0).0
+                })
+                .collect();
+            for oy in 0..size {
+                let ty = my1 - (oy as f64 + 0.5) / size as f64 * (my1 - my0);
+                let lat = crate::crs::merc_to_lonlat(0.0, ty).1;
+                for &lon in &lons {
+                    base_coords.push(self.affine.inverse(lon, lat));
+                }
+            }
+        } else {
+            let mut merc_pts = Vec::with_capacity(size * size);
+            for oy in 0..size {
+                let ty = my1 - (oy as f64 + 0.5) / size as f64 * (my1 - my0);
+                for ox in 0..size {
+                    let tx = mx0 + (ox as f64 + 0.5) / size as f64 * (mx1 - mx0);
+                    merc_pts.push((tx, ty));
+                }
+            }
+            self.crs.from_mercator_batch(&mut merc_pts);
+            for &(sx, sy) in &merc_pts {
+                base_coords.push(self.affine.inverse(sx, sy));
+            }
         }
 
         // Select overview IFD matching the output resolution.
@@ -296,7 +312,7 @@ impl RasterLayer {
             tx1 = tx1.max(x1 / tile_w);
             ty1 = ty1.max(y1 / tile_h);
         }
-        let mut out = RgbaImage::new(TILE_SIZE, TILE_SIZE);
+        let out = RgbaImage::new(TILE_SIZE, TILE_SIZE);
         if !any {
             return Ok(out);
         }
@@ -308,11 +324,14 @@ impl RasterLayer {
             }
         }
         let tiles = ifd.fetch_tiles(&coords, self.reader.as_ref()).await?;
-        let mut decoded: HashMap<(usize, usize), RawTile> = HashMap::new();
+        let grid_cols = tx1 - tx0 + 1;
+        let grid_rows = ty1 - ty0 + 1;
+        let mut decoded: Vec<Option<RawTile>> = (0..grid_cols * grid_rows).map(|_| None).collect();
         for tile in tiles {
             let (tx, ty) = (tile.x(), tile.y());
             let array = tile.decode(&Default::default())?;
-            decoded.insert((tx, ty), normalize_tile(array, planar)?);
+            let key = (ty - ty0) * grid_cols + (tx - tx0);
+            decoded[key] = Some(normalize_tile(array, planar)?);
         }
 
         // Value range for non-u8 normalization.
@@ -322,7 +341,7 @@ impl RasterLayer {
             r
         } else {
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-            for tile in decoded.values() {
+            for tile in decoded.iter().flatten() {
                 for px in tile.pixels.chunks_exact(3) {
                     if ifd_nodata.is_some_and(|nd| {
                         let nd = nd as f32;
@@ -341,71 +360,78 @@ impl RasterLayer {
             if lo > hi { (0.0, 1.0) } else if (hi - lo).abs() < f32::EPSILON { (lo, lo + 1.0) } else { (lo, hi) }
         };
 
-        for (ox, oy) in grid(size) {
-            let (bx, by) = base_coords[oy * size + ox];
-            if !bx.is_finite() || !by.is_finite() {
-                continue;
+        let to_u8 = |v: f32| -> u8 {
+            if is_u8 {
+                v.round().clamp(0.0, 255.0) as u8
+            } else {
+                (((v - vmin) / (vmax - vmin)) * 255.0).round().clamp(0.0, 255.0) as u8
             }
-            let (fx0, fy0, fx1, fy1) = footprint(&base_coords, size, ox, oy, scale_x, scale_y);
-            let x0 = fx0.floor().max(0.0) as i64;
-            let y0 = fy0.floor().max(0.0) as i64;
-            let x1 = (fx1.ceil() as i64).min(ifd_w as i64 - 1);
-            let y1 = (fy1.ceil() as i64).min(ifd_h as i64 - 1);
-            if x0 > x1 || y0 > y1 {
-                continue;
-            }
-            let step_x = (((x1 - x0 + 1) as usize).div_ceil(8)).max(1) as i64;
-            let step_y = (((y1 - y0 + 1) as usize).div_ceil(8)).max(1) as i64;
-            let mut sum = [0.0f64; 3];
-            let mut count = 0u32;
-            let mut iy = y0;
-            while iy <= y1 {
-                let mut ix = x0;
-                while ix <= x1 {
-                    let key = ((ix as usize) / tile_w, (iy as usize) / tile_h);
-                    if let Some(tile) = decoded.get(&key) {
-                        let lx = ix as usize % tile_w;
-                        let ly = iy as usize % tile_h;
-                        let i = (ly * tile.width + lx) * 3;
-                        if i + 2 < tile.pixels.len() {
-                            sum[0] += tile.pixels[i] as f64;
-                            sum[1] += tile.pixels[i + 1] as f64;
-                            sum[2] += tile.pixels[i + 2] as f64;
-                            count += 1;
-                        }
-                    }
-                    ix += step_x;
-                }
-                iy += step_y;
-            }
-            if count == 0 {
-                continue;
-            }
-            let raw = [
-                (sum[0] / count as f64) as f32,
-                (sum[1] / count as f64) as f32,
-                (sum[2] / count as f64) as f32,
-            ];
-            if let Some(nd) = ifd_nodata {
-                let nd = nd as f32;
-                if (raw[0] - nd).abs() < 1e-6 && (raw[1] - nd).abs() < 1e-6 && (raw[2] - nd).abs() < 1e-6 {
+        };
+        let mut buf = vec![0u8; size * size * 4];
+        buf.par_chunks_mut(size * 4).enumerate().for_each(|(oy, row)| {
+            for ox in 0..size {
+                let (bx, by) = base_coords[oy * size + ox];
+                if !bx.is_finite() || !by.is_finite() {
                     continue;
                 }
-            }
-            let to_u8 = |v: f32| -> u8 {
-                if is_u8 {
-                    v.round().clamp(0.0, 255.0) as u8
-                } else {
-                    (((v - vmin) / (vmax - vmin)) * 255.0).round().clamp(0.0, 255.0) as u8
+                let (fx0, fy0, fx1, fy1) = footprint(&base_coords, size, ox, oy, scale_x, scale_y);
+                let x0 = fx0.floor().max(0.0) as i64;
+                let y0 = fy0.floor().max(0.0) as i64;
+                let x1 = (fx1.ceil() as i64).min(ifd_w as i64 - 1);
+                let y1 = (fy1.ceil() as i64).min(ifd_h as i64 - 1);
+                if x0 > x1 || y0 > y1 {
+                    continue;
                 }
-            };
-            out.put_pixel(
-                ox as u32,
-                oy as u32,
-                image::Rgba([to_u8(raw[0]), to_u8(raw[1]), to_u8(raw[2]), 255]),
-            );
-        }
-        Ok(out)
+                let step_x = (((x1 - x0 + 1) as usize).div_ceil(8)).max(1) as i64;
+                let step_y = (((y1 - y0 + 1) as usize).div_ceil(8)).max(1) as i64;
+                let mut sum = [0.0f64; 3];
+                let mut count = 0u32;
+                let mut iy = y0;
+                while iy <= y1 {
+                    let mut ix = x0;
+                    while ix <= x1 {
+                        let tc = (ix as usize) / tile_w;
+                        let tr = (iy as usize) / tile_h;
+                        if tc >= tx0 && tr >= ty0 && tc <= tx1 && tr <= ty1 {
+                            let idx = (tr - ty0) * grid_cols + (tc - tx0);
+                            if let Some(tile) = decoded[idx].as_ref() {
+                                let lx = ix as usize % tile_w;
+                                let ly = iy as usize % tile_h;
+                                let i = (ly * tile.width + lx) * 3;
+                                if i + 2 < tile.pixels.len() {
+                                    sum[0] += tile.pixels[i] as f64;
+                                    sum[1] += tile.pixels[i + 1] as f64;
+                                    sum[2] += tile.pixels[i + 2] as f64;
+                                    count += 1;
+                                }
+                            }
+                        }
+                        ix += step_x;
+                    }
+                    iy += step_y;
+                }
+                if count == 0 {
+                    continue;
+                }
+                let raw = [
+                    (sum[0] / count as f64) as f32,
+                    (sum[1] / count as f64) as f32,
+                    (sum[2] / count as f64) as f32,
+                ];
+                if let Some(nd) = ifd_nodata {
+                    let nd = nd as f32;
+                    if (raw[0] - nd).abs() < 1e-6 && (raw[1] - nd).abs() < 1e-6 && (raw[2] - nd).abs() < 1e-6 {
+                        continue;
+                    }
+                }
+                let p = ox * 4;
+                row[p] = to_u8(raw[0]);
+                row[p + 1] = to_u8(raw[1]);
+                row[p + 2] = to_u8(raw[2]);
+                row[p + 3] = 255;
+            }
+        });
+        Ok(RgbaImage::from_raw(TILE_SIZE, TILE_SIZE, buf).expect("tile buffer has the right size"))
     }
 }
 

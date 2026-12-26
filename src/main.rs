@@ -10,7 +10,7 @@ mod vector;
 mod tiles;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,12 +26,21 @@ async fn main() -> Result<(), BoxError> {
     logs::init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let default_root = std::env::var("HAYAKU_WORKSPACES").unwrap_or_else(|_| "workspaces".into());
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print_help();
+        return Ok(());
+    }
+    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
+        println!("hayaku {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
+    let default_root = default_root();
 
     if args.first().map(String::as_str) == Some("new") {
-        let name = args.get(1).ok_or("usage: hayaku new <workspace-name>")?;
-        let root = args.get(2).cloned().unwrap_or(default_root);
-        let dir = crate::config::workspace::create(Path::new(&root), name)?;
+        let name = args.get(1).ok_or("usage: hayaku new <workspace-name> [root]")?;
+        let root = args.get(2).map(PathBuf::from).unwrap_or_else(|| default_root.clone());
+        let dir = crate::config::workspace::create(&root, name)?;
         println!("created workspace {name:?} in {}", dir.display());
         return Ok(());
     }
@@ -53,7 +62,7 @@ async fn main() -> Result<(), BoxError> {
             return Err(format!("unexpected argument {:?}", args[i]).into());
         }
     }
-    let root = root.unwrap_or_else(|| PathBuf::from(&default_root));
+    let root = root.unwrap_or(default_root);
     std::fs::create_dir_all(&root)?;
     let root = std::fs::canonicalize(&root)?;
     let (settings, settings_path) = Settings::load_or_create(&root)?;
@@ -86,6 +95,31 @@ async fn main() -> Result<(), BoxError> {
     tracing::info!(port, dir = %root.display(), "Hayaku listening on http://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+fn default_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("HAYAKU_WORKSPACES") {
+        return PathBuf::from(dir);
+    }
+    match std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        Some(home) => PathBuf::from(home).join(".hayaku"),
+        None => PathBuf::from(".hayaku"),
+    }
+}
+
+fn print_help() {
+    println!(
+        "Hayaku {}\n\n\
+Usage:\n  \
+  hayaku [root] [--port <port>]\n  \
+  hayaku new <workspace-name> [root]\n\n\
+Data root defaults to ~/.hayaku (override with HAYAKU_WORKSPACES).\n\n\
+Options:\n  \
+  --port <port>   Listen port (or HAYAKU_PORT)\n  \
+  -h, --help      Show this help\n  \
+  -V, --version   Show version",
+        env!("CARGO_PKG_VERSION")
+    );
 }
 
 fn spawn_workspace_watcher(state: Arc<AppState>) -> Result<(), BoxError> {

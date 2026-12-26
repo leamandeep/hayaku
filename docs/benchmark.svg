@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="300" viewBox="0 0 900 300" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <rect width="900" height="300" fill="#f6f7f5"/>
+  <text x="24" y="32" font-size="18" font-weight="700" fill="#1f2a24">Hayaku vs GeoServer</text>
+  <text x="24" y="52" font-size="12" fill="#5b665f">Docker Desktop (WSL2), same host data, default settings. Lower is better.</text>
+
+  <!-- legend -->
+  <rect x="700" y="22" width="12" height="12" rx="2" fill="#2f6f5e"/>
+  <text x="718" y="33" font-size="12" fill="#1f2a24">Hayaku</text>
+  <rect x="782" y="22" width="12" height="12" rx="2" fill="#9aa1a9"/>
+  <text x="800" y="33" font-size="12" fill="#1f2a24">GeoServer</text>
+
+  <!-- panel 1: vector p50 -->
+  <g>
+    <rect x="24" y="72" width="276" height="196" rx="8" fill="#ffffff" stroke="#e2e6e2"/>
+    <text x="40" y="100" font-size="13" font-weight="600" fill="#1f2a24">Vector WFS p50 latency</text>
+    <text x="40" y="116" font-size="11" fill="#6b756f">100 features, GeoJSON · ms</text>
+
+    <text x="40" y="156" font-size="11" fill="#5b665f">Hayaku</text>
+    <rect x="40" y="164" width="3" height="18" rx="2" fill="#2f6f5e"/>
+    <text x="52" y="178" font-size="12" font-weight="600" fill="#2f6f5e">13.6 ms</text>
+
+    <text x="40" y="206" font-size="11" fill="#5b665f">GeoServer</text>
+    <rect x="40" y="214" width="200" height="18" rx="2" fill="#9aa1a9"/>
+    <text x="248" y="228" font-size="12" font-weight="600" fill="#4d5650">1010.8 ms</text>
+
+    <text x="40" y="254" font-size="11" fill="#6b756f">~74x faster</text>
+  </g>
+
+  <!-- panel 2: raster p50 -->
+  <g>
+    <rect x="312" y="72" width="276" height="196" rx="8" fill="#ffffff" stroke="#e2e6e2"/>
+    <text x="328" y="100" font-size="13" font-weight="600" fill="#1f2a24">Raster WMS p50 latency</text>
+    <text x="328" y="116" font-size="11" fill="#6b756f">512x512, 16 windows · ms</text>
+
+    <text x="328" y="156" font-size="11" fill="#5b665f">Hayaku</text>
+    <rect x="328" y="164" width="200" height="18" rx="2" fill="#2f6f5e"/>
+    <text x="536" y="178" font-size="12" font-weight="600" fill="#2f6f5e">75.6 ms</text>
+
+    <text x="328" y="206" font-size="11" fill="#5b665f">GeoServer</text>
+    <rect x="328" y="214" width="163" height="18" rx="2" fill="#9aa1a9"/>
+    <text x="499" y="228" font-size="12" font-weight="600" fill="#4d5650">61.6 ms</text>
+
+    <text x="328" y="254" font-size="11" fill="#6b756f">GeoServer ahead on raster</text>
+  </g>
+
+  <!-- panel 3: startup -->
+  <g>
+    <rect x="600" y="72" width="276" height="196" rx="8" fill="#ffffff" stroke="#e2e6e2"/>
+    <text x="616" y="100" font-size="13" font-weight="600" fill="#1f2a24">Cold start</text>
+    <text x="616" y="116" font-size="11" fill="#6b756f">Ready to serve after restart · s</text>
+
+    <text x="616" y="156" font-size="11" fill="#5b665f">Hayaku</text>
+    <rect x="616" y="164" width="21" height="18" rx="2" fill="#2f6f5e"/>
+    <text x="645" y="178" font-size="12" font-weight="600" fill="#2f6f5e">0.90 s</text>
+
+    <text x="616" y="206" font-size="11" fill="#5b665f">GeoServer</text>
+    <rect x="616" y="214" width="200" height="18" rx="2" fill="#9aa1a9"/>
+    <text x="824" y="228" font-size="12" font-weight="600" fill="#4d5650">8.65 s</text>
+
+    <text x="616" y="254" font-size="11" fill="#6b756f">~10x faster startup</text>
+  </g>
+
+  <text x="24" y="288" font-size="11" fill="#6b756f">Memory: 226 MiB vs 954 MiB · Docker image: 152 MB vs 1.09 GB · Full method and tables: docs/benchmark-geoserver.md</text>
+</svg>
