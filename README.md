@@ -26,14 +26,13 @@ Download the archive for your OS from [GitHub Releases](https://github.com/leama
 
 Or grab it from the command line.
 
-**PowerShell (Windows)**
+**PowerShell (Windows)** — one command, no admin needed:
 
 ```powershell
-$ProgressPreference = 'SilentlyContinue'
-irm "https://github.com/leamandeep/hayaku/releases/latest/download/hayaku-x86_64-pc-windows-msvc.zip" -OutFile "$env:TEMP\hayaku.zip"
-Expand-Archive "$env:TEMP\hayaku.zip" -DestinationPath "$env:LOCALAPPDATA\hayaku" -Force
-& "$env:LOCALAPPDATA\hayaku\hayaku.exe"
+irm https://raw.githubusercontent.com/leamandeep/hayaku/main/install.ps1 | iex
 ```
+
+This downloads the latest release, installs to `%LOCALAPPDATA%\hayaku`, adds it to your PATH, and starts Hayaku.
 
 **curl (Linux)**
 
