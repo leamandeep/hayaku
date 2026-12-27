@@ -68,6 +68,10 @@ async fn main() -> Result<(), BoxError> {
     let (settings, settings_path) = Settings::load_or_create(&root)?;
     let port = port_override.unwrap_or(settings.server.port);
 
+    if crate::config::demo::seed_if_empty(&root)? {
+        tracing::info!(dir = %root.display(), "created bundled demo workspace");
+    }
+
     let mut initial = HashMap::new();
     crate::config::workspace::sync(&root, &mut initial).await;
     if initial.is_empty() {
@@ -90,9 +94,12 @@ async fn main() -> Result<(), BoxError> {
 
     spawn_workspace_watcher(state.clone())?;
 
-    let app = server::router(state);
+    let app = server::router(state.clone());
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
-    tracing::info!(port, dir = %root.display(), "Hayaku listening on http://127.0.0.1:{port}");
+    let mut names: Vec<String> = state.registry.read().await.keys().cloned().collect();
+    names.sort();
+    let auth_enabled = state.settings.read().map(|s| s.auth.enabled).unwrap_or(false);
+    logs::startup_banner(port, &root, auth_enabled, &names);
     axum::serve(listener, app).await?;
     Ok(())
 }

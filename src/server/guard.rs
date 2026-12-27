@@ -14,27 +14,35 @@ pub(super) async fn data_guard(
     next: Next,
 ) -> Response {
     let path = req.uri().path().to_string();
+    if path == "/health" {
+        return next.run(req).await;
+    }
     let is_data = path.starts_with("/w/")
         || path.starts_with("/tms/")
         || path.starts_with("/ogc/")
         || path.starts_with("/ows/");
-    if !is_data {
-        return next.run(req).await;
-    }
 
     let auth_enabled = state
         .settings
         .read()
         .map(|s| s.auth.enabled)
         .unwrap_or(false);
-    if auth_enabled && !is_public(&state, &path).await && !authorized(&state, req.headers()) {
-        state.metrics.auth_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Basic realm=\"Hayaku\"")],
-            "authentication required",
-        )
-            .into_response();
+    if auth_enabled {
+        // Data routes may be public by config; admin UI and /api always require auth.
+        let allowed = is_data && is_public(&state, &path).await;
+        if !allowed && !authorized(&state, req.headers()) {
+            state.metrics.auth_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Basic realm=\"Hayaku\"")],
+                "authentication required",
+            )
+                .into_response();
+        }
+    }
+
+    if !is_data {
+        return next.run(req).await;
     }
 
     let semaphore = match state.limiter.read() {

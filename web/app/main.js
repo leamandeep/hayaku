@@ -14,7 +14,7 @@ import { renderStores } from './pages/stores.js';
 import { renderPreview } from './pages/preview.js';
 import { renderLogs } from './pages/logs.js';
 import { servicePage } from './pages/services.js';
-import { renderAccounts, signedInUser, applySignedInUser } from './pages/accounts.js';
+import { renderSettings, signedInUser, applySignedInUser } from './pages/settings.js';
 
 export function refreshHealth() {
   api('/status')
@@ -176,7 +176,11 @@ const PAGES = {
   '/services/wfs': servicePage('wfs'),
   '/services/wcs': servicePage('wcs'),
   '/services/ogcapi': servicePage('ogcapi'),
-  '/security/users': renderAccounts,
+  '/settings': renderSettings,
+  '/settings/global': (root, query) => renderSettings(root, query ?? new URLSearchParams('tab=server')),
+  '/security/settings': (root) => renderSettings(root, new URLSearchParams('tab=security')),
+  '/security/authentication': (root) => renderSettings(root, new URLSearchParams('tab=security')),
+  '/security/users': (root) => renderSettings(root, new URLSearchParams('tab=accounts')),
 };
 
 async function renderRoute() {

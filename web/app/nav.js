@@ -39,10 +39,7 @@ export const NAV = [
   {
     section: 'Settings',
     items: [
-      { label: 'Global', path: '/settings/global', phase: 4, desc: 'Server-wide global settings.' },
-      { label: 'Image Processing', path: '/settings/image-processing', phase: 4, desc: 'Raster image processing defaults.' },
-      { label: 'Raster Access', path: '/settings/raster-access', phase: 4, desc: 'Raster reading and overview settings.' },
-      { label: 'Contact', path: '/settings/contact', phase: 4, desc: 'Service contact information.' },
+      { label: 'All Settings', path: '/settings', desc: 'Server, cache, security and accounts.' },
     ],
   },
   {
@@ -52,15 +49,6 @@ export const NAV = [
       { label: 'Caching Defaults', path: '/caching/defaults', phase: 4, desc: 'Default caching behaviour.' },
       { label: 'Gridsets', path: '/caching/gridsets', phase: 4, desc: 'Custom tile gridsets.' },
       { label: 'Disk Quotas', path: '/caching/quotas', phase: 4, desc: 'Disk cache quotas and eviction.' },
-    ],
-  },
-  {
-    section: 'Security',
-    items: [
-      { label: 'Settings', path: '/security/settings', phase: 5, desc: 'Security configuration.' },
-      { label: 'Authentication', path: '/security/authentication', phase: 5, desc: 'Authentication providers.' },
-      { label: 'Users & Accounts', path: '/security/users', desc: 'Local accounts and account database.' },
-      { label: 'Data Rules', path: '/security/data-rules', phase: 5, desc: 'Layer and workspace access rules.' },
     ],
   },
   {

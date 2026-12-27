@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
@@ -20,6 +21,7 @@ struct LogBuffer {
 
 impl LogBuffer {
     fn push(&mut self, line: String) {
+        let line = strip_ansi(&line);
         if line.trim().is_empty() {
             return;
         }
@@ -44,6 +46,73 @@ fn parse_level(line: &str) -> String {
 
 static BUFFER: OnceLock<Arc<Mutex<LogBuffer>>> = OnceLock::new();
 
+/// True when stdout supports colour and the user has not opted out via NO_COLOR.
+pub fn color_enabled() -> bool {
+    std::env::var_os("NO_COLOR").is_none() && io::stdout().is_terminal()
+}
+
+fn strip_ansi(text: &str) -> String {
+    if !text.contains('\u{1b}') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Print a compact, colourful startup card with the admin URL and data info.
+pub fn startup_banner(port: u16, root: &Path, auth_enabled: bool, workspaces: &[String]) {
+    let color = color_enabled();
+    let paint = |code: &str, text: &str| -> String {
+        if color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    };
+    let bold_cyan = |t: &str| paint("1;36", t);
+    let dim = |t: &str| paint("2", t);
+    let green = |t: &str| paint("1;32", t);
+    let yellow = |t: &str| paint("1;33", t);
+
+    let admin_url = format!("http://localhost:{port}/admin");
+    let ws_list = if workspaces.is_empty() {
+        "none".to_string()
+    } else {
+        workspaces.join(", ")
+    };
+    let security = if auth_enabled {
+        yellow("authentication ON (admin & private data protected)")
+    } else {
+        dim("authentication OFF — set it up under Security in the admin UI")
+    };
+
+    println!();
+    println!("  {} {}", bold_cyan("Hayaku"), dim(concat!("v", env!("CARGO_PKG_VERSION"))));
+    println!();
+    println!("  {}  {}", bold_cyan("Admin UI "), green(&admin_url));
+    println!("  {}  {}", bold_cyan("Data root"), dim(&root.display().to_string()));
+    println!("  {}  {}", bold_cyan("Workspaces"), dim(&ws_list));
+    println!("  {}  {}", bold_cyan("Security "), security);
+    println!();
+    println!("  {} {}", dim("Open"), green(&admin_url));
+    println!();
+}
+
 pub fn init() {
     let buffer = Arc::new(Mutex::new(LogBuffer {
         entries: VecDeque::new(),
@@ -51,7 +120,7 @@ pub fn init() {
     }));
     let _ = BUFFER.set(buffer.clone());
     let _ = tracing_subscriber::fmt()
-        .with_ansi(false)
+        .with_ansi(color_enabled())
         .with_target(true)
         .with_level(true)
         .with_writer(move || LogWriter {

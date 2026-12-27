@@ -158,7 +158,11 @@ async fn log_request(
     state.metrics.requests.fetch_add(1, Ordering::Relaxed);
     let method = req.method().clone();
     let path = req.uri().path().to_string();
-    let response = next.run(req).await;
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert("x-content-type-options", axum::http::HeaderValue::from_static("nosniff"));
+    headers.insert("x-frame-options", axum::http::HeaderValue::from_static("DENY"));
+    headers.insert("referrer-policy", axum::http::HeaderValue::from_static("no-referrer"));
     let status = response.status().as_u16();
     let quiet = path.starts_with("/w/")
         || path.starts_with("/tms/")
