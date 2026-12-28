@@ -11,3 +11,4 @@ tile-cache/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+/terraserve

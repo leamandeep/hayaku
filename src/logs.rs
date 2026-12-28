@@ -96,9 +96,9 @@ pub fn startup_banner(port: u16, root: &Path, auth_enabled: bool, workspaces: &[
         workspaces.join(", ")
     };
     let security = if auth_enabled {
-        yellow("authentication ON (admin & private data protected)")
+        yellow("login required (admin, API & private data protected)")
     } else {
-        dim("authentication OFF — set it up under Security in the admin UI")
+        yellow("login required for admin & API (public data still open per workspace)")
     };
 
     println!();

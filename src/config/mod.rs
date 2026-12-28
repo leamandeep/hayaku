@@ -80,11 +80,33 @@ pub struct StyleConfig {
     /// Feature property to draw as a label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Colour ramp for single-band rasters (ascending data values).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_ramp: Vec<ColorStop>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ColorStop {
+    pub value: f32,
+    pub color: String,
+}
+
+pub fn normalize_color_stops(stops: &mut [ColorStop]) {
+    let mut prev: Option<f32> = None;
+    for stop in stops {
+        if !stop.value.is_finite() {
+            let base = prev.unwrap_or(0.0);
+            let step = (base.abs() * 0.01).max(1.0);
+            stop.value = if stop.value.is_sign_negative() { base - step } else { base + step };
+        }
+        prev = Some(stop.value);
+    }
 }
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self, BoxError> {
-        let cfg: Config = toml::from_str(text)?;
+        let mut cfg: Config = toml::from_str(text)?;
+        normalize_layers(&mut cfg.layers);
         cfg.validate()?;
         Ok(cfg)
     }
@@ -118,6 +140,17 @@ impl Config {
             validate_layer(layer, &mut seen)?;
         }
         Ok(())
+    }
+}
+
+fn normalize_layers(layers: &mut [LayerConfig]) {
+    for layer in layers {
+        if let Some(style) = layer.style.as_mut() {
+            normalize_color_stops(&mut style.color_ramp);
+        }
+        if !layer.layers.is_empty() {
+            normalize_layers(&mut layer.layers);
+        }
     }
 }
 

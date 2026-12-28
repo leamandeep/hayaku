@@ -5,17 +5,39 @@ export const ADMIN = '/admin';
 export const state = {
   pageCleanup: null,
   dirty: false,
+  me: null,
   status: null,
   previewMap: null,
   previewTileSource: null,
   previewLayer: null,
 };
+const TOKEN_KEY = 'hayaku.token';
+
+export function getSessionToken() {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSessionToken(token) {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // sessionStorage unavailable: the HttpOnly cookie still carries the session.
+  }
+}
+
 export async function api(path, options = {}) {
   const opts = { ...options };
   if (opts.body != null && typeof opts.body !== 'string') {
     opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
     opts.body = JSON.stringify(opts.body);
   }
+  const token = getSessionToken();
+  if (token) opts.headers = { ...(opts.headers || {}), 'X-Session-Token': token };
   const res = await fetch('/api' + path, opts);
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('application/json') ? await res.json() : await res.text();
@@ -36,8 +58,10 @@ export const ACCEPT_UPLOAD = '.tif,.tiff,.gpkg,.geojson,.json,.shp,.shx,.dbf,.pr
 export async function uploadFiles(ws, files) {
   const fd = new FormData();
   for (const file of files) fd.append('files', file, file.name);
+  const token = getSessionToken();
   const res = await fetch(`/api/workspaces/${encodeURIComponent(ws)}/upload`, {
     method: 'POST',
+    headers: token ? { 'X-Session-Token': token } : {},
     body: fd,
   });
   const ct = res.headers.get('content-type') || '';

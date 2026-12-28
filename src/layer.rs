@@ -8,7 +8,7 @@ use crate::vector::VectorLayer;
 
 pub enum Layer {
     Raster(RasterLayer),
-    Vector(VectorLayer),
+    Vector(Arc<VectorLayer>),
     Group(Vec<(String, Arc<Layer>)>),
 }
 
@@ -28,7 +28,7 @@ impl Layer {
             || lower.ends_with(".json")
             || lower.ends_with(".shp");
         if is_vector {
-            Ok(Self::Vector(VectorLayer::open(cfg, base_dir)?))
+            Ok(Self::Vector(Arc::new(VectorLayer::open(cfg, base_dir)?)))
         } else {
             Ok(Self::Raster(RasterLayer::open(cfg, base_dir).await?))
         }
@@ -37,7 +37,12 @@ impl Layer {
     pub async fn render_xyz(&self, z: u32, x: u32, y: u32) -> Result<RgbaImage, BoxError> {
         match self {
             Self::Raster(layer) => layer.render_xyz(z, x, y).await,
-            Self::Vector(layer) => Ok(layer.render_xyz(z, x, y)),
+            Self::Vector(layer) => {
+                let layer = Arc::clone(layer);
+                tokio::task::spawn_blocking(move || layer.render_xyz(z, x, y))
+                    .await
+                    .map_err(|e| -> BoxError { format!("vector render task failed: {e}").into() })?
+            }
             Self::Group(children) => {
                 let mut out = RgbaImage::new(256, 256);
                 for (_, child) in children {
@@ -51,7 +56,7 @@ impl Layer {
 
     pub fn as_vector(&self) -> Option<&VectorLayer> {
         match self {
-            Self::Vector(layer) => Some(layer),
+            Self::Vector(layer) => Some(layer.as_ref()),
             _ => None,
         }
     }

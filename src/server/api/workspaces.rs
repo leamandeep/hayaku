@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
+use axum::Extension;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -10,10 +11,18 @@ use serde_json::json;
 use crate::config::workspace::{self, CONFIG_FILE};
 use crate::config::Config;
 use super::super::AppState;
+use super::super::guard::CurrentUser;
 
-pub(crate) async fn list_workspaces(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+pub(crate) async fn list_workspaces(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<CurrentUser>>,
+) -> Json<serde_json::Value> {
     let registry = state.registry.read().await;
-    let mut names: Vec<&String> = registry.keys().collect();
+    let account = user.map(|Extension(CurrentUser(account))| account);
+    let mut names: Vec<&String> = registry
+        .keys()
+        .filter(|name| account.as_ref().is_none_or(|a| a.can_access_workspace(name)))
+        .collect();
     names.sort();
     Json(json!({ "workspaces": names }))
 }
@@ -21,12 +30,23 @@ pub(crate) async fn list_workspaces(State(state): State<Arc<AppState>>) -> Json<
 pub(crate) async fn get_workspace(
     State(state): State<Arc<AppState>>,
     Path(ws_name): Path<String>,
+    user: Option<Extension<CurrentUser>>,
 ) -> Response {
     let registry = state.registry.read().await;
     let Some(ws) = registry.get(&ws_name) else {
         return (StatusCode::NOT_FOUND, "unknown workspace").into_response();
     };
-    let mut layers: Vec<&String> = ws.layers.keys().collect();
+    let account = user.map(|Extension(CurrentUser(account))| account);
+    if let Some(account) = &account {
+        if !account.can_access_workspace(&ws_name) {
+            return (StatusCode::FORBIDDEN, "workspace access denied").into_response();
+        }
+    }
+    let mut layers: Vec<&String> = ws
+        .layers
+        .keys()
+        .filter(|layer| account.as_ref().is_none_or(|a| a.can_access_layer(&ws_name, layer)))
+        .collect();
     layers.sort();
     Json(json!({ "name": ws.name, "layers": layers })).into_response()
 }

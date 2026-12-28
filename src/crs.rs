@@ -36,6 +36,10 @@ impl Crs {
         Ok(Self { epsg, src, merc, wgs })
     }
 
+    pub fn epsg(&self) -> u16 {
+        self.epsg
+    }
+
     pub fn to_mercator(&self, x: f64, y: f64) -> Result<(f64, f64), BoxError> {
         match self.epsg {
             4326 => Ok(lonlat_to_merc(x, y)),

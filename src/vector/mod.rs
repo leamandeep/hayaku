@@ -24,10 +24,18 @@ enum PGeom {
 struct PFeature {
     geoms: Vec<PGeom>,
     properties: Map<String, Value>,
+    /// Web Mercator bounding box `[minx, miny, maxx, maxy]`.
+    bbox: [f64; 4],
+}
+
+enum VectorSource {
+    Memory(Vec<PFeature>),
+    Gpkg(gpkg::GpkgSource),
 }
 
 pub struct VectorLayer {
-    features: Vec<PFeature>,
+    source: VectorSource,
+    crs: Crs,
     bounds: Option<[f64; 4]>,
     epsg: u16,
     style: RenderStyle,
@@ -69,8 +77,9 @@ impl VectorLayer {
             .unwrap_or_default();
         match ext.as_str() {
             "gpkg" => {
-                let (raw, srs) = gpkg::load(path)?;
-                Self::from_raw(cfg, raw, cfg.epsg.unwrap_or(srs), "gpkg")
+                let source = gpkg::GpkgSource::open(path)?;
+                let epsg = cfg.epsg.unwrap_or(source.epsg());
+                Self::from_gpkg(cfg, source, epsg, "gpkg")
             }
             "geojson" | "json" => {
                 let raw = geojson::load(path)?;
@@ -102,20 +111,10 @@ impl VectorLayer {
     ) -> Result<Self, BoxError> {
         let crs = Crs::from_epsg(epsg)?;
         let style = RenderStyle::from_config(cfg.style.as_ref())?;
-        let mut features = Vec::new();
-        for feature in raw {
-            let geoms: Vec<PGeom> = feature
-                .geoms
-                .into_iter()
-                .filter_map(|geom| project_geom(geom, &crs))
-                .collect();
-            if !geoms.is_empty() {
-                features.push(PFeature {
-                    geoms,
-                    properties: feature.properties,
-                });
-            }
-        }
+        let features: Vec<PFeature> = raw
+            .into_iter()
+            .filter_map(|feature| project_feature(feature, &crs))
+            .collect();
         let bounds = bounds_of(&features);
         tracing::info!(
             layer = %cfg.name,
@@ -126,7 +125,36 @@ impl VectorLayer {
             "vector layer loaded"
         );
         Ok(Self {
-            features,
+            source: VectorSource::Memory(features),
+            crs,
+            bounds,
+            epsg,
+            style,
+        })
+    }
+
+    fn from_gpkg(
+        cfg: &LayerConfig,
+        source: gpkg::GpkgSource,
+        epsg: u16,
+        kind: &str,
+    ) -> Result<Self, BoxError> {
+        let crs = Crs::from_epsg(epsg)?;
+        let style = RenderStyle::from_config(cfg.style.as_ref())?;
+        let bounds = source
+            .bounds_src()
+            .and_then(|bbox| src_bbox_to_lonlat(&crs, bbox));
+        tracing::info!(
+            layer = %cfg.name,
+            source = %cfg.source,
+            kind,
+            epsg,
+            features = source.count(),
+            "vector layer loaded (lazy R-tree)"
+        );
+        Ok(Self {
+            source: VectorSource::Gpkg(source),
+            crs,
             bounds,
             epsg,
             style,
@@ -141,42 +169,66 @@ impl VectorLayer {
         self.bounds
     }
 
-    pub fn render_xyz(&self, z: u32, x: u32, y: u32) -> RgbaImage {
+    pub fn render_xyz(&self, z: u32, x: u32, y: u32) -> Result<RgbaImage, BoxError> {
         let mut out = RgbaImage::new(TILE_SIZE, TILE_SIZE);
         if z > 24 || !self.style.visible_at(z) {
-            return out;
+            return Ok(out);
         }
         let n = (1u64 << z) as f64;
         let mx0 = -WEB_MERC_MAX + WORLD * x as f64 / n;
         let mx1 = -WEB_MERC_MAX + WORLD * (x as f64 + 1.0) / n;
         let my1 = WEB_MERC_MAX - WORLD * y as f64 / n;
+        let my0 = WEB_MERC_MAX - WORLD * (y as f64 + 1.0) / n;
         let scale = TILE_SIZE as f64 / (mx1 - mx0);
+        let margin = 4.0 / scale;
+        let tile_bbox = [mx0 - margin, my0 - margin, mx1 + margin, my1 + margin];
         let to_px = |mx: f64, my: f64| -> (f64, f64) {
             ((mx - mx0) * scale, (my1 - my) * scale)
         };
         let point_color = self.style.point;
         let width = self.style.width;
+        let fetched;
+        let features: &[PFeature] = match &self.source {
+            VectorSource::Memory(features) => features.as_slice(),
+            VectorSource::Gpkg(source) => {
+                let src_bbox = merc_bbox_to_src(&self.crs, tile_bbox);
+                let raw = source.features_in_bbox(src_bbox)?;
+                fetched = raw
+                    .into_iter()
+                    .filter_map(|feature| project_feature(feature, &self.crs))
+                    .collect::<Vec<_>>();
+                fetched.as_slice()
+            }
+        };
 
-        for feature in &self.features {
+        for feature in features {
+            if !bbox_intersects(feature.bbox, tile_bbox) {
+                continue;
+            }
             for geom in &feature.geoms {
                 match geom {
                     PGeom::Polygons(polys) => {
                         for poly in polys {
-                            let rings: Vec<Vec<(f64, f64)>> = poly
-                                .iter()
-                                .map(|ring| ring.iter().map(|&(mx, my)| to_px(mx, my)).collect())
-                                .collect();
-                            fill_polygon(&mut out, &rings, self.style.fill);
-                            for ring in &rings {
-                                stroke_path(&mut out, ring, self.style.stroke, width);
+                            let mut clipped: Vec<Vec<(f64, f64)>> = Vec::with_capacity(poly.len());
+                            for ring in poly {
+                                let pts: Vec<(f64, f64)> =
+                                    ring.iter().map(|&(mx, my)| to_px(mx, my)).collect();
+                                let ring = clip_ring(&pts, -2.0, TILE_SIZE as f64 + 2.0);
+                                if ring.len() >= 3 {
+                                    clipped.push(ring);
+                                }
+                            }
+                            if !clipped.is_empty() {
+                                fill_polygon(&mut out, &clipped, self.style.fill);
+                            }
+                            for ring in poly {
+                                stroke_world_path(&mut out, ring, &to_px, self.style.stroke, width);
                             }
                         }
                     }
                     PGeom::Lines(lines) => {
                         for line in lines {
-                            let pts: Vec<(f64, f64)> =
-                                line.iter().map(|&(mx, my)| to_px(mx, my)).collect();
-                            stroke_path(&mut out, &pts, self.style.stroke, width);
+                            stroke_world_path(&mut out, line, &to_px, self.style.stroke, width);
                         }
                     }
                     PGeom::Points(pts) => {
@@ -206,28 +258,36 @@ impl VectorLayer {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     pub fn feature_count(&self) -> usize {
-        self.features.len()
+        match &self.source {
+            VectorSource::Memory(features) => features.len(),
+            VectorSource::Gpkg(source) => source.count(),
+        }
     }
 
     /// Sorted property names with xsd type hints inferred from the loaded features.
     pub fn property_schema(&self) -> Vec<(String, &'static str)> {
-        let mut types: std::collections::BTreeMap<String, &'static str> =
-            std::collections::BTreeMap::new();
-        for feature in &self.features {
-            for (name, value) in &feature.properties {
-                let kind = match value {
-                    Value::Bool(_) => "xsd:boolean",
-                    Value::Number(_) => "xsd:decimal",
-                    _ => "xsd:string",
-                };
-                types.entry(name.clone()).or_insert(kind);
+        match &self.source {
+            VectorSource::Gpkg(source) => source.schema(),
+            VectorSource::Memory(features) => {
+                let mut types: std::collections::BTreeMap<String, &'static str> =
+                    std::collections::BTreeMap::new();
+                for feature in features {
+                    for (name, value) in &feature.properties {
+                        let kind = match value {
+                            Value::Bool(_) => "xsd:boolean",
+                            Value::Number(_) => "xsd:decimal",
+                            _ => "xsd:string",
+                        };
+                        types.entry(name.clone()).or_insert(kind);
+                    }
+                }
+                types.into_iter().collect()
             }
         }
-        types.into_iter().collect()
     }
 
     pub fn feature_collection(
@@ -236,20 +296,76 @@ impl VectorLayer {
         offset: usize,
         limit: usize,
     ) -> (usize, Vec<Value>) {
+        let merc_bbox = bbox.map(|b| {
+            let (x0, y0) = lonlat_to_merc(b[0], b[1]);
+            let (x1, y1) = lonlat_to_merc(b[2], b[3]);
+            [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
+        });
         let mut matched = 0usize;
         let mut items = Vec::new();
-        for (idx, feature) in self.features.iter().enumerate() {
-            if let Some(bbox) = bbox {
-                let Some(fb) = feature_bounds(feature) else { continue };
-                if fb[2] < bbox[0] || fb[0] > bbox[2] || fb[3] < bbox[1] || fb[1] > bbox[3] {
-                    continue;
+        match &self.source {
+            VectorSource::Memory(features) => {
+                for (idx, feature) in features.iter().enumerate() {
+                    if let Some(mb) = merc_bbox {
+                        if !bbox_intersects(feature.bbox, mb) {
+                            continue;
+                        }
+                    }
+                    let index = matched;
+                    matched += 1;
+                    if index >= offset && items.len() < limit {
+                        items.push(feature_json(idx + 1, feature));
+                    }
                 }
             }
-            let index = matched;
-            matched += 1;
-            if index >= offset && items.len() < limit {
-                items.push(feature_json(idx + 1, feature));
-            }
+            VectorSource::Gpkg(source) => match merc_bbox {
+                Some(mb) if source.has_rtree() => {
+                    let src_bbox = merc_bbox_to_src(&self.crs, mb);
+                    match source.page_bbox(src_bbox, offset, limit) {
+                        Ok((total, raw)) => {
+                            matched = total;
+                            for (i, raw_feature) in raw.into_iter().enumerate() {
+                                if let Some(feature) = project_feature(raw_feature, &self.crs) {
+                                    items.push(feature_json(offset + i + 1, &feature));
+                                }
+                            }
+                        }
+                        Err(err) => tracing::error!(error = %err, "GeoPackage query failed"),
+                    }
+                }
+                Some(mb) => {
+                    let src_bbox = merc_bbox_to_src(&self.crs, mb);
+                    match source.features_in_bbox(src_bbox) {
+                        Ok(raw) => {
+                            for (idx, raw_feature) in raw.into_iter().enumerate() {
+                                let Some(feature) = project_feature(raw_feature, &self.crs) else {
+                                    continue;
+                                };
+                                if !bbox_intersects(feature.bbox, mb) {
+                                    continue;
+                                }
+                                let index = matched;
+                                matched += 1;
+                                if index >= offset && items.len() < limit {
+                                    items.push(feature_json(idx + 1, &feature));
+                                }
+                            }
+                        }
+                        Err(err) => tracing::error!(error = %err, "GeoPackage query failed"),
+                    }
+                }
+                None => match source.page(offset, limit) {
+                    Ok((total, raw)) => {
+                        matched = total;
+                        for (i, raw_feature) in raw.into_iter().enumerate() {
+                            if let Some(feature) = project_feature(raw_feature, &self.crs) {
+                                items.push(feature_json(offset + i + 1, &feature));
+                            }
+                        }
+                    }
+                    Err(err) => tracing::error!(error = %err, "GeoPackage page failed"),
+                },
+            },
         }
         (matched, items)
     }
@@ -257,8 +373,31 @@ impl VectorLayer {
     pub fn query_features(&self, lon: f64, lat: f64, tolerance_deg: f64, limit: usize) -> Vec<Value> {
         let (qx, qy) = lonlat_to_merc(lon, lat);
         let tolerance = tolerance_deg.max(0.0) * 111_320.0;
+        let query_bbox = [qx - tolerance, qy - tolerance, qx + tolerance, qy + tolerance];
         let mut items = Vec::new();
-        for (idx, feature) in self.features.iter().enumerate() {
+        let fetched;
+        let features: &[PFeature] = match &self.source {
+            VectorSource::Memory(features) => features.as_slice(),
+            VectorSource::Gpkg(source) => {
+                let src_bbox = merc_bbox_to_src(&self.crs, query_bbox);
+                let raw = match source.features_in_bbox(src_bbox) {
+                    Ok(raw) => raw,
+                    Err(err) => {
+                        tracing::error!(error = %err, "GeoPackage query failed");
+                        return items;
+                    }
+                };
+                fetched = raw
+                    .into_iter()
+                    .filter_map(|feature| project_feature(feature, &self.crs))
+                    .collect::<Vec<_>>();
+                fetched.as_slice()
+            }
+        };
+        for (idx, feature) in features.iter().enumerate() {
+            if !bbox_intersects(feature.bbox, query_bbox) {
+                continue;
+            }
             if feature.geoms.iter().any(|g| pgeom_hit(g, qx, qy, tolerance)) {
                 items.push(feature_json(idx + 1, feature));
                 if items.len() >= limit {
@@ -335,6 +474,123 @@ fn project_geom(geom: Geom, crs: &Crs) -> Option<PGeom> {
     }
 }
 
+fn project_feature(raw: RawFeature, crs: &Crs) -> Option<PFeature> {
+    let geoms: Vec<PGeom> = raw
+        .geoms
+        .into_iter()
+        .filter_map(|geom| project_geom(geom, crs))
+        .filter(|geom| !geom_is_empty(geom))
+        .collect();
+    let bbox = geom_bbox(&geoms)?;
+    Some(PFeature {
+        geoms,
+        properties: raw.properties,
+        bbox,
+    })
+}
+
+fn geom_is_empty(geom: &PGeom) -> bool {
+    match geom {
+        PGeom::Points(pts) => pts.is_empty(),
+        PGeom::Lines(lines) => lines.is_empty(),
+        PGeom::Polygons(polys) => polys.is_empty(),
+    }
+}
+
+fn geom_bbox(geoms: &[PGeom]) -> Option<[f64; 4]> {
+    let mut bbox = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut any = false;
+    for geom in geoms {
+        for_each_point(geom, &mut |x, y| {
+            if x.is_finite() && y.is_finite() {
+                bbox[0] = bbox[0].min(x);
+                bbox[1] = bbox[1].min(y);
+                bbox[2] = bbox[2].max(x);
+                bbox[3] = bbox[3].max(y);
+                any = true;
+            }
+        });
+    }
+    any.then_some(bbox)
+}
+
+fn bbox_intersects(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[2] >= b[0] && a[0] <= b[2] && a[3] >= b[1] && a[1] <= b[3]
+}
+
+/// Convert a Web Mercator bbox to the layer CRS for R-tree queries.
+fn merc_bbox_to_src(crs: &Crs, bbox: [f64; 4]) -> [f64; 4] {
+    let [x0, y0, x1, y1] = bbox;
+    let (mx, my) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    let mut pts = [
+        (x0, y0),
+        (mx, y0),
+        (x1, y0),
+        (x0, my),
+        (mx, my),
+        (x1, my),
+        (x0, y1),
+        (mx, y1),
+        (x1, y1),
+    ];
+    crs.from_mercator_batch(&mut pts);
+    let mut out = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for (x, y) in pts {
+        if x.is_finite() && y.is_finite() {
+            out[0] = out[0].min(x);
+            out[1] = out[1].min(y);
+            out[2] = out[2].max(x);
+            out[3] = out[3].max(y);
+        }
+    }
+    // Axis-aligned CRSs need no padding; curved projections get a small margin.
+    let pad_x = if matches!(crs.epsg(), 4326 | 3857) {
+        0.0
+    } else {
+        (out[2] - out[0]).abs() * 0.01
+    };
+    let pad_y = if matches!(crs.epsg(), 4326 | 3857) {
+        0.0
+    } else {
+        (out[3] - out[1]).abs() * 0.01
+    };
+    [out[0] - pad_x, out[1] - pad_y, out[2] + pad_x, out[3] + pad_y]
+}
+
+fn src_bbox_to_lonlat(crs: &Crs, bbox: [f64; 4]) -> Option<[f64; 4]> {
+    let [x0, y0, x1, y1] = bbox;
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    let mut out = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut any = false;
+    for (x, y) in corners {
+        let Ok((mx, my)) = crs.to_mercator(x, y) else {
+            continue;
+        };
+        let (lon, lat) = merc_to_lonlat(mx, my);
+        out[0] = out[0].min(lon);
+        out[1] = out[1].min(lat);
+        out[2] = out[2].max(lon);
+        out[3] = out[3].max(lat);
+        any = true;
+    }
+    any.then_some(out)
+}
+
 fn blend(img: &mut RgbaImage, x: u32, y: u32, src: [u8; 4]) {
     if x >= img.width() || y >= img.height() {
         return;
@@ -399,13 +655,80 @@ fn fill_polygon(img: &mut RgbaImage, rings: &[Vec<(f64, f64)>], color: [u8; 4]) 
     }
 }
 
-fn stroke_path(img: &mut RgbaImage, pts: &[(f64, f64)], color: [u8; 4], width: f32) {
-    for pair in pts.windows(2) {
-        let (x0, y0) = pair[0];
-        let (x1, y1) = pair[1];
-        if let Some((x0, y0, x1, y1)) = clip_segment(x0, y0, x1, y1) {
-            draw_line(img, x0 as i32, y0 as i32, x1 as i32, y1 as i32, color, width);
+fn stroke_world_path(
+    img: &mut RgbaImage,
+    pts: &[(f64, f64)],
+    to_px: &impl Fn(f64, f64) -> (f64, f64),
+    color: [u8; 4],
+    width: f32,
+) {
+    let mut prev: Option<(f64, f64)> = None;
+    for &(mx, my) in pts {
+        let p = to_px(mx, my);
+        if let Some((x0, y0)) = prev {
+            if let Some((x0, y0, x1, y1)) = clip_segment(x0, y0, p.0, p.1) {
+                draw_line(img, x0 as i32, y0 as i32, x1 as i32, y1 as i32, color, width);
+            }
         }
+        prev = Some(p);
+    }
+}
+
+/// Sutherland-Hodgman clip of a pixel-space ring to `[min, max]`.
+fn clip_ring(pts: &[(f64, f64)], min: f64, max: f64) -> Vec<(f64, f64)> {
+    let mut out = pts.to_vec();
+    for edge in 0..4 {
+        if out.is_empty() {
+            break;
+        }
+        let input = std::mem::take(&mut out);
+        let mut prev = input[input.len() - 1];
+        let mut prev_in = clip_inside(prev, edge, min, max);
+        for &cur in &input {
+            let cur_in = clip_inside(cur, edge, min, max);
+            if cur_in {
+                if !prev_in {
+                    out.push(clip_intersect(prev, cur, edge, min, max));
+                }
+                out.push(cur);
+            } else if prev_in {
+                out.push(clip_intersect(prev, cur, edge, min, max));
+            }
+            prev = cur;
+            prev_in = cur_in;
+        }
+    }
+    out
+}
+
+fn clip_inside(p: (f64, f64), edge: usize, min: f64, max: f64) -> bool {
+    match edge {
+        0 => p.0 >= min,
+        1 => p.0 <= max,
+        2 => p.1 >= min,
+        _ => p.1 <= max,
+    }
+}
+
+fn clip_intersect(
+    a: (f64, f64),
+    b: (f64, f64),
+    edge: usize,
+    min: f64,
+    max: f64,
+) -> (f64, f64) {
+    let (bound, vertical) = match edge {
+        0 => (min, true),
+        1 => (max, true),
+        2 => (min, false),
+        _ => (max, false),
+    };
+    if vertical {
+        let t = (bound - a.0) / (b.0 - a.0);
+        (bound, a.1 + t * (b.1 - a.1))
+    } else {
+        let t = (bound - a.1) / (b.1 - a.1);
+        (a.0 + t * (b.0 - a.0), bound)
     }
 }
 
@@ -482,21 +805,19 @@ fn draw_line(
 
 fn bounds_of(features: &[PFeature]) -> Option<[f64; 4]> {
     let mut bounds: Option<[f64; 4]> = None;
-    let mut expand = |x: f64, y: f64| {
-        let (lon, lat) = merc_to_lonlat(x, y);
-        match &mut bounds {
-            None => bounds = Some([lon, lat, lon, lat]),
-            Some(b) => {
-                b[0] = b[0].min(lon);
-                b[1] = b[1].min(lat);
-                b[2] = b[2].max(lon);
-                b[3] = b[3].max(lat);
-            }
-        }
-    };
     for feature in features {
-        for g in &feature.geoms {
-            for_each_point(g, &mut expand);
+        let [x0, y0, x1, y1] = feature.bbox;
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+            let (lon, lat) = merc_to_lonlat(x, y);
+            match &mut bounds {
+                None => bounds = Some([lon, lat, lon, lat]),
+                Some(b) => {
+                    b[0] = b[0].min(lon);
+                    b[1] = b[1].min(lat);
+                    b[2] = b[2].max(lon);
+                    b[3] = b[3].max(lat);
+                }
+            }
         }
     }
     bounds
@@ -512,26 +833,6 @@ fn for_each_point(geom: &PGeom, f: &mut impl FnMut(f64, f64)) {
             .flatten()
             .for_each(|&(x, y)| f(x, y)),
     }
-}
-
-fn feature_bounds(feature: &PFeature) -> Option<[f64; 4]> {
-    let mut bounds: Option<[f64; 4]> = None;
-    let mut expand = |x: f64, y: f64| {
-        let (lon, lat) = merc_to_lonlat(x, y);
-        match &mut bounds {
-            None => bounds = Some([lon, lat, lon, lat]),
-            Some(b) => {
-                b[0] = b[0].min(lon);
-                b[1] = b[1].min(lat);
-                b[2] = b[2].max(lon);
-                b[3] = b[3].max(lat);
-            }
-        }
-    };
-    for geom in &feature.geoms {
-        for_each_point(geom, &mut expand);
-    }
-    bounds
 }
 
 fn anchor_of(feature: &PFeature) -> Option<(f64, f64)> {
@@ -694,6 +995,25 @@ mod tests {
         assert!(!pgeom_hit(&pts, 3.0, 1.0, 1.0));
         let line = PGeom::Lines(vec![vec![(0.0, 0.0), (10.0, 0.0)]]);
         assert!(pgeom_hit(&line, 5.0, 0.5, 1.0));
+    }
+
+    #[test]
+    fn clips_ring_to_tile() {
+        let square = [(10.0, 10.0), (300.0, 10.0), (300.0, 300.0), (10.0, 300.0)];
+        let clipped = clip_ring(&square, 0.0, 256.0);
+        assert!(clipped.iter().all(|&(x, y)| x >= 0.0 && x <= 256.0 && y >= 0.0 && y <= 256.0));
+        assert!(clipped.len() >= 3);
+        let tiny = [(500.0, 500.0), (501.0, 500.0), (501.0, 501.0)];
+        assert!(clip_ring(&tiny, 0.0, 256.0).is_empty());
+    }
+
+    #[test]
+    fn feature_bbox_filter_and_merc_bounds_roundtrip() {
+        let crs = Crs::from_epsg(4326).unwrap();
+        let bbox = merc_bbox_to_src(&crs, [-100.0, -100.0, 100.0, 100.0]);
+        assert!(bbox[0] < bbox[2] && bbox[1] < bbox[3]);
+        assert!(bbox_intersects([0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 20.0, 20.0]));
+        assert!(!bbox_intersects([0.0, 0.0, 4.0, 4.0], [5.0, 5.0, 20.0, 20.0]));
     }
 }
 

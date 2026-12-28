@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
+use axum::Extension;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -11,38 +12,50 @@ use serde_json::json;
 use crate::config::workspace::Workspace;
 use crate::config::Config;
 use super::super::AppState;
+use super::super::guard::CurrentUser;
 use super::workspaces::save_workspace_config;
+use crate::accounts::Account;
 
 pub(crate) async fn list_layers_ws(
     State(state): State<Arc<AppState>>,
     Path(ws_name): Path<String>,
+    user: Option<Extension<CurrentUser>>,
 ) -> Response {
-    list_layers_inner(&state, Some(&ws_name)).await
+    let account = user.map(|Extension(CurrentUser(account))| account);
+    list_layers_inner(&state, Some(&ws_name), account.as_ref()).await
 }
 
 pub(crate) async fn list_layers(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
+    user: Option<Extension<CurrentUser>>,
 ) -> Response {
     let filter = params.get("workspace").map(String::as_str);
-    list_layers_inner(&state, filter).await
+    let account = user.map(|Extension(CurrentUser(account))| account);
+    list_layers_inner(&state, filter, account.as_ref()).await
 }
 
-async fn list_layers_inner(state: &AppState, filter: Option<&str>) -> Response {
+async fn list_layers_inner(state: &AppState, filter: Option<&str>, account: Option<&Account>) -> Response {
     let registry = state.registry.read().await;
     if let Some(name) = filter {
         if !registry.contains_key(name) {
             return (StatusCode::NOT_FOUND, "unknown workspace").into_response();
         }
+        if let Some(account) = account {
+            if !account.can_access_workspace(name) {
+                return (StatusCode::FORBIDDEN, "workspace access denied").into_response();
+            }
+        }
     }
     let mut list: Vec<&Arc<Workspace>> = registry
         .values()
         .filter(|ws| filter.is_none_or(|name| ws.name == name))
+        .filter(|ws| account.is_none_or(|a| a.can_access_workspace(&ws.name)))
         .collect();
     list.sort_by_key(|ws| ws.name.clone());
     let mut out = Vec::new();
     for ws in list {
-        collect_layer_infos(ws, &ws.config.layers, None, 0, &mut out);
+        collect_layer_infos(ws, &ws.config.layers, None, 0, &mut out, account);
     }
     Json(serde_json::Value::Array(out)).into_response()
 }
@@ -53,8 +66,14 @@ fn collect_layer_infos(
     parent: Option<&str>,
     depth: usize,
     out: &mut Vec<serde_json::Value>,
+    account: Option<&Account>,
 ) {
     for lc in layers {
+        if let Some(account) = account {
+            if !account.can_access_layer(&ws.name, &lc.name) {
+                continue;
+            }
+        }
         let live = ws.layers.get(&lc.name);
         let is_group = !lc.layers.is_empty();
         let kind = if is_group {
@@ -80,7 +99,7 @@ fn collect_layer_infos(
             "style": lc.style,
             "access": lc.access,
         }));
-        collect_layer_infos(ws, &lc.layers, Some(&lc.name), depth + 1, out);
+        collect_layer_infos(ws, &lc.layers, Some(&lc.name), depth + 1, out, account);
     }
 }
 

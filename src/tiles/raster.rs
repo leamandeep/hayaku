@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_tiff::metadata::cache::ReadaheadMetadataCache;
 use async_tiff::metadata::TiffMetadataReader;
@@ -11,6 +11,7 @@ use rayon::prelude::*;
 
 use crate::config::{resolve_source, BoxError, LayerConfig};
 use crate::crs::Crs;
+use crate::tiles::cache::DecodedTileCache;
 
 const TILE_SIZE: u32 = 256;
 const WORLD: f64 = 2.0 * crate::crs::WEB_MERC_MAX;
@@ -55,6 +56,8 @@ pub struct RasterLayer {
     epsg: u16,
     nodata: Option<f64>,
     range: Option<(f32, f32)>,
+    ramp: Vec<(f32, [u8; 4])>,
+    tile_cache: Mutex<DecodedTileCache>,
 }
 
 impl RasterLayer {
@@ -95,6 +98,16 @@ impl RasterLayer {
 
         let is_u8 = matches!(ifd.sample_format().first(), Some(SampleFormat::Uint))
             && ifd.bits_per_sample().first() == Some(&8);
+        let mut ramp: Vec<(f32, [u8; 4])> = Vec::new();
+        if let Some(style) = &cfg.style {
+            let opacity = style.opacity.unwrap_or(1.0);
+            for stop in &style.color_ramp {
+                let color = crate::vector::style::parse_color(&stop.color, "style.color_ramp")?;
+                let alpha = (color[3] as f32 * opacity).round().clamp(0.0, 255.0) as u8;
+                ramp.push((stop.value, [color[0], color[1], color[2], alpha]));
+            }
+            ramp.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         let mut layer = Self {
             base_w: ifd.image_width() as usize,
             base_h: ifd.image_height() as usize,
@@ -103,8 +116,11 @@ impl RasterLayer {
             epsg,
             nodata,
             range: None,
+            ramp,
             tiff,
             reader,
+            // ponytail: fixed 16 MiB decoded cache; make it a setting if larger tiles need tuning.
+            tile_cache: Mutex::new(DecodedTileCache::new(16 * 1024 * 1024)),
         };
         if !is_u8 {
             layer.range = layer.scan_value_range().await.unwrap_or_else(|err| {
@@ -323,15 +339,37 @@ impl RasterLayer {
                 coords.push((tx, ty));
             }
         }
-        let tiles = ifd.fetch_tiles(&coords, self.reader.as_ref()).await?;
         let grid_cols = tx1 - tx0 + 1;
         let grid_rows = ty1 - ty0 + 1;
-        let mut decoded: Vec<Option<RawTile>> = (0..grid_cols * grid_rows).map(|_| None).collect();
-        for tile in tiles {
-            let (tx, ty) = (tile.x(), tile.y());
-            let array = tile.decode(&Default::default())?;
-            let key = (ty - ty0) * grid_cols + (tx - tx0);
-            decoded[key] = Some(normalize_tile(array, planar)?);
+        let mut decoded: Vec<Option<Arc<RawTile>>> =
+            (0..grid_cols * grid_rows).map(|_| None).collect();
+        let mut missing = Vec::new();
+        {
+            let cache = self.tile_cache.lock().unwrap_or_else(|e| e.into_inner());
+            for &(tx, ty) in &coords {
+                let key = (ifd_idx as u32, tx as u32, ty as u32);
+                match cache.get(key) {
+                    Some(tile) => {
+                        decoded[(ty - ty0) * grid_cols + (tx - tx0)] = Some(tile);
+                    }
+                    None => missing.push((tx, ty)),
+                }
+            }
+        }
+        if !missing.is_empty() {
+            let tiles = ifd.fetch_tiles(&missing, self.reader.as_ref()).await?;
+            let mut fresh = Vec::with_capacity(tiles.len());
+            for tile in tiles {
+                let (tx, ty) = (tile.x(), tile.y());
+                let array = tile.decode(&Default::default())?;
+                let raw = Arc::new(normalize_tile(array, planar)?);
+                decoded[(ty - ty0) * grid_cols + (tx - tx0)] = Some(Arc::clone(&raw));
+                fresh.push(((ifd_idx as u32, tx as u32, ty as u32), raw));
+            }
+            let mut cache = self.tile_cache.lock().unwrap_or_else(|e| e.into_inner());
+            for (key, tile) in fresh {
+                cache.insert(key, tile);
+            }
         }
 
         // Value range for non-u8 normalization.
@@ -425,14 +463,48 @@ impl RasterLayer {
                     }
                 }
                 let p = ox * 4;
-                row[p] = to_u8(raw[0]);
-                row[p + 1] = to_u8(raw[1]);
-                row[p + 2] = to_u8(raw[2]);
-                row[p + 3] = 255;
+                if self.ramp.is_empty() {
+                    row[p] = to_u8(raw[0]);
+                    row[p + 1] = to_u8(raw[1]);
+                    row[p + 2] = to_u8(raw[2]);
+                    row[p + 3] = 255;
+                } else {
+                    let rgba = ramp_color(&self.ramp, raw[0]);
+                    row[p..p + 4].copy_from_slice(&rgba);
+                }
             }
         });
         Ok(RgbaImage::from_raw(TILE_SIZE, TILE_SIZE, buf).expect("tile buffer has the right size"))
     }
+}
+
+fn ramp_color(ramp: &[(f32, [u8; 4])], value: f32) -> [u8; 4] {
+    if ramp.is_empty() {
+        return [0, 0, 0, 255];
+    }
+    if value <= ramp[0].0 {
+        return ramp[0].1;
+    }
+    let last = ramp[ramp.len() - 1];
+    if value >= last.0 {
+        return last.1;
+    }
+    for pair in ramp.windows(2) {
+        let (v0, c0) = pair[0];
+        let (v1, c1) = pair[1];
+        if value >= v0 && value <= v1 {
+            let t = if v1.is_infinite() {
+                1.0
+            } else if (v1 - v0).abs() < f32::EPSILON {
+                0.0
+            } else {
+                (value - v0) / (v1 - v0)
+            };
+            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8;
+            return [mix(c0[0], c1[0]), mix(c0[1], c1[1]), mix(c0[2], c1[2]), mix(c0[3], c1[3])];
+        }
+    }
+    last.1
 }
 
 fn grid(size: usize) -> impl Iterator<Item = (usize, usize)> {
@@ -495,9 +567,15 @@ fn affine_from(ifd: &async_tiff::ImageFileDirectory) -> Result<Affine, BoxError>
     Err("missing georeferencing (ModelTiepoint/ModelPixelScale or ModelTransformation)".into())
 }
 
-struct RawTile {
+pub(crate) struct RawTile {
     width: usize,
     pixels: Vec<f32>,
+}
+
+impl RawTile {
+    pub(crate) fn byte_len(&self) -> usize {
+        self.pixels.len() * std::mem::size_of::<f32>() + std::mem::size_of::<Self>()
+    }
 }
 
 /// Normalize a decoded tile into interleaved RGB f32.

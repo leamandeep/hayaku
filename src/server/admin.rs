@@ -22,6 +22,7 @@ const MODULES: &[(&str, &str)] = &[
     ("pages/logs.js", include_str!("../../web/app/pages/logs.js")),
     ("pages/services.js", include_str!("../../web/app/pages/services.js")),
     ("pages/settings.js", include_str!("../../web/app/pages/settings.js")),
+    ("pages/login.js", include_str!("../../web/app/pages/login.js")),
 ];
 
 pub(super) async fn index() -> Html<&'static str> {

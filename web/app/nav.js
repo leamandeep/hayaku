@@ -1,4 +1,4 @@
-import { ADMIN } from './api.js';
+import { ADMIN, state } from './api.js';
 import { $ } from './utils.js';
 import { esc } from './utils.js';
 
@@ -6,12 +6,13 @@ import { esc } from './utils.js';
 
 export const NAV = [
   {
-    section: 'About & Status',
+    section: 'System',
     items: [
       { label: 'Welcome', path: '/' },
       { label: 'Server Status', path: '/status' },
-      { label: 'Logs', path: '/logs' },
+      { label: 'Logs', path: '/logs', adminOnly: true },
       { label: 'About Hayaku', path: '/about' },
+      { label: 'Settings', path: '/settings', desc: 'Server, cache, security and accounts.', adminOnly: true },
     ],
   },
   {
@@ -34,12 +35,6 @@ export const NAV = [
       { label: 'WPS', path: '/services/wps', phase: 4, desc: 'Web Processing Service settings.' },
       { label: 'CSW', path: '/services/csw', phase: 4, desc: 'Catalogue Service for the Web settings.' },
       { label: 'OGC API - Features', path: '/services/ogcapi', desc: 'OGC API Features.' },
-    ],
-  },
-  {
-    section: 'Settings',
-    items: [
-      { label: 'All Settings', path: '/settings', desc: 'Server, cache, security and accounts.' },
     ],
   },
   {
@@ -69,10 +64,13 @@ function isActive(item, path) {
 
 export function renderNav(path) {
   const nav = $('#nav');
+  const isAdmin = state.me?.role === 'admin';
   const html = NAV.map((group) => {
-    const hasActive = group.items.some((i) => isActive(i, path));
-    const open = hasActive || group.section === 'About & Status' || group.section === 'Data';
-    const links = group.items
+    const visible = group.items.filter((item) => !item.adminOnly || isAdmin);
+    if (!visible.length) return '';
+    const hasActive = visible.some((i) => isActive(i, path));
+    const open = hasActive || group.section === 'System' || group.section === 'Data';
+    const links = visible
       .map((item) => {
         const active = isActive(item, path);
         const phase = item.phase ? `<span class="nav-phase">P${item.phase}</span>` : '';

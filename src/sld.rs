@@ -1,4 +1,4 @@
-use crate::config::{BoxError, StyleConfig};
+use crate::config::{normalize_color_stops, BoxError, ColorStop, StyleConfig};
 use crate::vector::style::{parse_color, RenderStyle};
 
 // OGC scale denominator at Web Mercator zoom 0 (0.28 mm pixel).
@@ -65,6 +65,25 @@ pub fn parse_sld(xml: &str) -> Result<StyleConfig, BoxError> {
         let raw_name = &content[..name_end];
         let name = local_name(raw_name);
         let attrs = &content[name_end..];
+        if name == "ColorMapEntry" {
+            let color_raw = attr_value(attrs, "color").unwrap_or_default();
+            let quantity = attr_value(attrs, "quantity").unwrap_or_default();
+            if !color_raw.is_empty() && !quantity.is_empty() {
+                parse_color(&color_raw, "SLD ColorMapEntry")?;
+                let value: f32 = quantity.parse().map_err(|_| {
+                    format!("invalid SLD ColorMapEntry quantity {quantity:?}")
+                })?;
+                if value.is_nan() {
+                    return Err(format!("invalid SLD ColorMapEntry quantity {quantity:?}").into());
+                }
+                acc.stops.push(ColorStop {
+                    value,
+                    color: if color_raw.starts_with('#') { color_raw.to_string() } else { format!("#{color_raw}") },
+                });
+                acc.recognized = true;
+            }
+            continue;
+        }
         if name == "CssParameter" || name == "SvgParameter" {
             let in_text = stack.iter().any(|t| t == "TextSymbolizer");
             let in_fill = stack.iter().any(|t| t == "Fill");
@@ -114,6 +133,7 @@ struct Accumulator {
     min_scale: Option<f64>,
     max_scale: Option<f64>,
     label: Option<String>,
+    stops: Vec<ColorStop>,
     recognized: bool,
 }
 
@@ -160,6 +180,10 @@ impl Accumulator {
             }
         }
         style.label = self.label.filter(|s| !s.trim().is_empty());
+        let mut stops = self.stops;
+        stops.sort_by(|a, b| a.value.total_cmp(&b.value));
+        normalize_color_stops(&mut stops);
+        style.color_ramp = stops;
         Ok(style)
     }
 }
@@ -309,6 +333,27 @@ fn escape_xml(text: &str) -> String {
 }
 
 pub fn write_sld(layer_name: &str, style: Option<&StyleConfig>) -> Result<String, BoxError> {
+    if let Some(cfg) = style {
+        if !cfg.color_ramp.is_empty() {
+            let layer = escape_xml(layer_name);
+            let mut entries = cfg.color_ramp.clone();
+            entries.sort_by(|a, b| a.value.total_cmp(&b.value));
+            let colors: String = entries
+                .iter()
+                .map(|s| {
+                    format!(
+                        "\n              <ColorMapEntry color=\"{}\" quantity=\"{}\" label=\"{}\" />",
+                        escape_xml(&s.color),
+                        fmt_num(s.value as f64),
+                        fmt_num(s.value as f64),
+                    )
+                })
+                .collect();
+            return Ok(format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<StyledLayerDescriptor version=\"1.0.0\" xmlns=\"http://www.opengis.net/sld\" xmlns:ogc=\"http://www.opengis.net/ogc\" xmlns:xlink=\"http://www.w3.org/1999/xlink\">\n  <NamedLayer>\n    <Name>{layer}</Name>\n    <UserStyle>\n      <Name>{layer}</Name>\n      <Title>{layer} style</Title>\n      <FeatureTypeStyle>\n        <Rule>\n          <RasterSymbolizer>\n            <ColorMap>{colors}\n            </ColorMap>\n          </RasterSymbolizer>\n        </Rule>\n      </FeatureTypeStyle>\n    </UserStyle>\n  </NamedLayer>\n</StyledLayerDescriptor>\n"
+            ));
+        }
+    }
     let style = RenderStyle::from_config(style)?;
     let layer = escape_xml(layer_name);
     let fill_rgb = rgb(style.fill);
@@ -406,6 +451,7 @@ mod tests {
             min_zoom: Some(2),
             max_zoom: Some(10),
             label: Some("name".into()),
+            color_ramp: Vec::new(),
         };
         let xml = write_sld("roads", Some(&style)).unwrap();
         assert!(xml.contains("<PolygonSymbolizer>"));

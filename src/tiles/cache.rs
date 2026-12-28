@@ -73,6 +73,56 @@ impl TileCache {
     }
 }
 
+/// Bounded FIFO cache of decoded source tiles, keyed by `(ifd, tile_x, tile_y)`.
+pub(crate) struct DecodedTileCache {
+    entries: HashMap<(u32, u32, u32), Arc<super::raster::RawTile>>,
+    order: VecDeque<(u32, u32, u32)>,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+impl DecodedTileCache {
+    pub(crate) fn new(max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
+        }
+    }
+
+    pub(crate) fn get(&self, key: (u32, u32, u32)) -> Option<Arc<super::raster::RawTile>> {
+        self.entries.get(&key).cloned()
+    }
+
+    pub(crate) fn insert(&mut self, key: (u32, u32, u32), tile: Arc<super::raster::RawTile>) {
+        if self.max_bytes == 0 {
+            return;
+        }
+        let size = tile.byte_len();
+        if size > self.max_bytes {
+            return;
+        }
+        if let Some(old) = self.entries.get(&key) {
+            let old_size = old.byte_len();
+            self.entries.insert(key, tile);
+            self.bytes = self.bytes.saturating_sub(old_size) + size;
+            return;
+        }
+        while self.bytes + size > self.max_bytes {
+            let Some(old_key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.entries.remove(&old_key) {
+                self.bytes = self.bytes.saturating_sub(old.byte_len());
+            }
+        }
+        self.order.push_back(key);
+        self.entries.insert(key, tile);
+        self.bytes += size;
+    }
+}
+
 pub(crate) fn make_etag(bytes: &[u8]) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);

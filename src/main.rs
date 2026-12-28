@@ -70,6 +70,8 @@ async fn main() -> Result<(), BoxError> {
 
     if crate::config::demo::seed_if_empty(&root)? {
         tracing::info!(dir = %root.display(), "created bundled demo workspace");
+    } else if crate::config::demo::upgrade_legacy_demo(&root)? {
+        tracing::info!(dir = %root.display(), "upgraded bundled demo workspace to India sample data");
     }
 
     let mut initial = HashMap::new();
@@ -90,7 +92,19 @@ async fn main() -> Result<(), BoxError> {
         settings: std::sync::RwLock::new(settings),
         settings_path,
         metrics: crate::server::Metrics::default(),
+        sessions: std::sync::Mutex::new(HashMap::new()),
     });
+    crate::server::load_sessions(&state);
+
+    let default_admin = accounts::ensure_default_admin(&state.auth_db_path())?;
+    if let Some((account, password)) = default_admin {
+        let custom = std::env::var("HAYAKU_ADMIN_PASSWORD").is_ok_and(|p| p.len() >= 6);
+        if custom {
+            tracing::warn!(username = %account.username, "bootstrap admin account created with HAYAKU_ADMIN_PASSWORD — change it after signing in");
+        } else {
+            tracing::warn!(username = %account.username, password = %password, "bootstrap admin account created — change this default password after signing in");
+        }
+    }
 
     spawn_workspace_watcher(state.clone())?;
 

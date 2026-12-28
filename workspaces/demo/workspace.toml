@@ -2,7 +2,45 @@
 # Layers can be rasters (GeoTIFF/COG, local or URL) or vectors (.gpkg/.geojson/.shp).
 # Groups nest child layers with [[layers.layers]].
 
-# Hexagonal population bins derived from WorldPop 2020 Rwanda population (rwa_ppp_2020.tif).
+# Annual precipitation (mm/year), WorldClim 2.1 10-minute data, clipped to India
+# and resampled to 0.1° (CC BY 4.0 — https://www.worldclim.org/).
 [[layers]]
-name = "population_hex"
-source = "data/population_hex.tif"
+name = "rainfall"
+source = "data/rainfall.tif"
+
+# Annual rainfall (mm/year) matching the reference isohyet map:
+# Warm yellow/cream for arid zones (<400 mm), pale sage transition (400–500 mm),
+# aqua/teal for the 500–1500 mm plains, and deep indigo-blue above 2500 mm.
+[[layers.style.color_ramp]]
+value = 0
+color = "#f6e8a6" # Under 200 mm: warm arid yellow (Thar desert, Ladakh)
+
+[[layers.style.color_ramp]]
+value = 200
+color = "#e8e7b3" # 200–400 mm: pale yellow-cream (W. Rajasthan, Kachchh)
+
+[[layers.style.color_ramp]]
+value = 400
+color = "#c5dbc2" # 400–500 mm: soft sage green transition
+
+[[layers.style.color_ramp]]
+value = 500
+color = "#89cbd3" # 500–1,000 mm: light aqua-blue (Deccan, NW plains)
+
+[[layers.style.color_ramp]]
+value = 1000
+color = "#5f9fbc" # 1,000–1,500 mm: medium teal-blue (Indo-Gangetic plain, Central India)
+
+[[layers.style.color_ramp]]
+value = 1500
+color = "#4e74b5" # 1,500–2,500 mm: slate blue (Odisha, Bihar, foothills, Konkan)
+
+[[layers.style.color_ramp]]
+value = 2500
+color = "#46418e" # Over 2,500 mm: deep indigo-purple (Western Ghats, Northeast)
+
+# Major road network, Natural Earth 1:10m roads, clipped and simplified to India
+# (public domain — https://www.naturalearthdata.com/).
+[[layers]]
+name = "highways"
+source = "data/india_roads.gpkg"

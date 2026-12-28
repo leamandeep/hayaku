@@ -18,9 +18,9 @@ max_tiles = 512\n\
 max_age_seconds = 300\n\
 disk_max_mb = 128\n\
 \n\
-# Enable to require Basic auth or an API key on non-public data requests.\n\
+# Login is always required for the admin app; public data is opt-in per workspace/layer.\n\
 [auth]\n\
-enabled = false\n\
+enabled = true\n\
 username = \"admin\"\n\
 password = \"\"\n\
 api_keys = []\n\
@@ -95,7 +95,7 @@ pub struct AuthSettings {
 impl Default for AuthSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             username: "admin".into(),
             password: String::new(),
             api_keys: Vec::new(),

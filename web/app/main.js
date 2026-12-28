@@ -1,5 +1,5 @@
-import { ADMIN, api, state } from './api.js';
-import { $ } from './utils.js';
+import { ADMIN, api, setSessionToken, state } from './api.js';
+import { $, esc } from './utils.js';
 import { ALL_NAV_ITEMS, renderNav } from './nav.js';
 import { confirmDialog, pageHeader } from './ui.js';
 import { renderWelcome } from './pages/welcome.js';
@@ -14,30 +14,48 @@ import { renderStores } from './pages/stores.js';
 import { renderPreview } from './pages/preview.js';
 import { renderLogs } from './pages/logs.js';
 import { servicePage } from './pages/services.js';
-import { renderSettings, signedInUser, applySignedInUser } from './pages/settings.js';
+import { renderSettings, applySignedInUser } from './pages/settings.js';
+import { renderLogin } from './pages/login.js';
+
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : '';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', dark ? '#0b1210' : '#ffffff');
+  const btn = $('#theme-toggle');
+  if (btn) {
+    btn.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+  }
+}
+
+function initTheme() {
+  const dark = localStorage.getItem('hayaku-theme') === 'dark';
+  applyTheme(dark);
+  const btn = $('#theme-toggle');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      const next = !document.documentElement.dataset.theme;
+      localStorage.setItem('hayaku-theme', next ? 'dark' : 'light');
+      applyTheme(next);
+    });
+  }
+}
 
 export function refreshHealth() {
   api('/status')
     .then((status) => {
       state.status = status;
-      const pill = $('#health-pill');
-      pill.classList.remove('offline');
-      $('#health-text').textContent = `Online · :${status.port}`;
     })
-    .catch(() => {
-      const pill = $('#health-pill');
-      pill.classList.add('offline');
-      $('#health-text').textContent = 'Offline';
-    });
+    .catch(() => {});
 }
 
 let searchIndex = [];
 
 export async function refreshSearchIndex() {
+  const isAdmin = state.me?.role === 'admin';
   const staticEntries = [
     { label: 'Welcome dashboard', path: '/' },
     { label: 'Server Status', path: '/status' },
-    { label: 'Logs', path: '/logs' },
+    { label: 'Logs', path: '/logs', adminOnly: true },
     { label: 'Layer Preview', path: '/data/preview' },
     { label: 'Workspaces', path: '/data/workspaces' },
     { label: 'Stores', path: '/data/stores' },
@@ -49,7 +67,8 @@ export async function refreshSearchIndex() {
     { label: 'WCS', path: '/services/wcs' },
     { label: 'OGC API - Features', path: '/services/ogcapi' },
     { label: 'About Hayaku', path: '/about' },
-  ];
+    { label: 'Settings', path: '/settings', adminOnly: true },
+  ].filter((e) => !e.adminOnly || isAdmin);
   const entries = staticEntries.map((e) => ({ value: e.label, path: e.path }));
   try {
     const [wsRes, layers] = await Promise.all([api('/workspaces'), api('/layers')]);
@@ -125,6 +144,17 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 function setupTopbar() {
+  const logout = $('#logout-btn');
+  if (logout) {
+    logout.addEventListener('click', async () => {
+      try {
+        await api('/accounts/logout', { method: 'POST' });
+      } finally {
+        setSessionToken('');
+        location.href = `${ADMIN}/`;
+      }
+    });
+  }
   $('#nav-toggle').addEventListener('click', () => {
     const shell = $('#shell');
     const open = !shell.classList.contains('nav-open');
@@ -195,6 +225,14 @@ async function renderRoute() {
   const content = $('#content');
   if (content) content.scrollTop = 0;
 
+  const isAdmin = state.me?.role === 'admin';
+  if (!isAdmin && (path === '/logs' || path.startsWith('/settings') || path.startsWith('/security'))) {
+    root.innerHTML =
+      pageHeader({ title: 'Administrator access required', crumbs: [{ label: 'Home', href: '/' }, { label: 'Restricted' }] }) +
+      `<section class="panel"><p class="muted">This page is only available to administrators.</p><p><a href="${ADMIN}/" data-link>Back to Welcome</a></p></section>`;
+    return;
+  }
+
   const detailMatch = path.match(/^\/data\/layers\/([^/]+)\/([^/]+)$/);
   try {
     if (detailMatch) {
@@ -221,8 +259,40 @@ async function renderRoute() {
   }
 }
 
-setupTopbar();
-applySignedInUser(signedInUser());
-refreshHealth();
-refreshSearchIndex();
-renderRoute();
+async function checkForUpdate() {
+  try {
+    const update = await api('/update');
+    if (!update.available) return;
+    const slot = $('#update-slot');
+    if (!slot) return;
+    slot.innerHTML = `<div class="alert alert-warning update-alert">
+      <span>A new Hayaku release is available: <strong>v${esc(update.latest)}</strong> (you have v${esc(update.current)}). <a href="${esc(update.url)}" target="_blank" rel="noopener">View release</a></span>
+      <button class="close" type="button" aria-label="Dismiss">×</button>
+    </div>`;
+    slot.querySelector('.close').addEventListener('click', () => {
+      slot.innerHTML = '';
+    });
+  } catch {
+    // Update check is best-effort; offline or rate-limited servers stay quiet.
+  }
+}
+
+async function boot() {
+  try {
+    state.me = await api('/auth/me');
+  } catch {
+    renderLogin($('#login-screen'));
+    return;
+  }
+  applySignedInUser(state.me.username);
+  $('#login-screen').hidden = true;
+  $('#shell').hidden = false;
+  setupTopbar();
+  refreshHealth();
+  refreshSearchIndex();
+  checkForUpdate();
+  renderRoute();
+}
+
+initTheme();
+boot();

@@ -1,25 +1,23 @@
-import { api, state } from '../api.js';
-import { pageHeader, showFlash } from '../ui.js';
+import { api, setSessionToken, state } from '../api.js';
+import { confirmDialog, pageHeader, showFlash } from '../ui.js';
 import { $, esc } from '../utils.js';
 
 const USER_KEY = 'hayaku.user';
 
 export function signedInUser() {
   try {
-    return localStorage.getItem(USER_KEY) || '';
+    return sessionStorage.getItem(USER_KEY) || '';
   } catch {
     return '';
   }
 }
 
 export function applySignedInUser(username) {
-  const chip = $('#user-chip');
-  if (!chip) return;
-  chip.textContent = username || 'Local admin';
-  chip.title = username ? `Signed in as ${username}` : 'Local admin — create or sign in to an account';
+  const name = $('#user-name');
+  if (name) name.textContent = username || 'admin';
   try {
-    if (username) localStorage.setItem(USER_KEY, username);
-    else localStorage.removeItem(USER_KEY);
+    if (username) sessionStorage.setItem(USER_KEY, username);
+    else sessionStorage.removeItem(USER_KEY);
   } catch {
     // localStorage unavailable: sign-in still works for this page view.
   }
@@ -98,6 +96,88 @@ async function putSettings(updated) {
   });
 }
 
+const SERVICE_LABELS = {
+  wms: 'WMS',
+  wmts: 'WMTS',
+  wfs: 'WFS',
+  wcs: 'WCS',
+  ogcapi: 'OGC API',
+  tiles: 'Tiles / Preview',
+};
+const LEVELS = ['none', 'read', 'write', 'delete'];
+
+function serviceSelects(services, permissions = {}, prefix = 'perm') {
+  return `<div class="perm-grid">${services
+    .map((service) => {
+      const current = permissions[service] || 'none';
+      const options = LEVELS.map(
+        (level) => `<option value="${level}"${level === current ? ' selected' : ''}>${level}</option>`,
+      ).join('');
+      return `<label class="field"><span>${esc(SERVICE_LABELS[service] || service)}</span><select name="${prefix}_${esc(service)}" aria-label="${esc(service)} access">${options}</select></label>`;
+    })
+    .join('')}</div>`;
+}
+
+function multiSelect(name, options, selected = [], label = name) {
+  const chosen = new Set(selected || []);
+  return `<select name="${esc(name)}" aria-label="${esc(label)}" multiple size="4" class="multi-select">${options
+    .map((option) => `<option value="${esc(option)}"${chosen.has(option) ? ' selected' : ''}>${esc(option)}</option>`)
+    .join('')}</select>`;
+}
+
+function serviceSummary(user, services) {
+  if (user.role === 'admin') return '<span class="badge">Full administrator</span>';
+  const granted = services.filter((service) => {
+    const level = user.permissions?.[service];
+    return level && level !== 'none';
+  });
+  if (!granted.length) return '<span class="muted">No service access</span>';
+  return `<div class="access-summary">${granted
+    .map(
+      (service) =>
+        `<span class="badge">${esc(SERVICE_LABELS[service] || service)}: ${esc(user.permissions[service])}</span>`,
+    )
+    .join('')}</div>`;
+}
+
+function workspaceSummary(user) {
+  if (user.role === 'admin') return '<span class="badge">Full administrator</span>';
+  const workspaces = user.workspaces || [];
+  const layers = user.layers || [];
+  if (!workspaces.length) return '<span class="muted">No workspaces</span>';
+  const wsChips = workspaces.map((ws) => `<span class="badge">${esc(ws)}</span>`).join('');
+  const layerText = layers.length
+    ? `<div class="access-summary" style="margin-top:6px">${layers
+        .map((layer) => `<span class="badge">${esc(layer)}</span>`)
+        .join('')}</div>`
+    : '<div class="muted small" style="margin-top:6px">All layers in the selected workspaces</div>';
+  return `<div class="access-summary">${wsChips}</div>${layerText}`;
+}
+
+function serviceAccessRow(user, services) {
+  return `<tr>
+    <td><strong>${esc(user.username)}</strong></td>
+    <td>${serviceSummary(user, services)}</td>
+    <td>${
+      user.role === 'admin'
+        ? '<span class="muted small">Protected</span>'
+        : `<button class="btn btn-sm edit-service" type="button" data-account-id="${user.id}">Edit</button>`
+    }</td>
+  </tr>`;
+}
+
+function workspaceAccessRow(user) {
+  return `<tr>
+    <td><strong>${esc(user.username)}</strong></td>
+    <td>${workspaceSummary(user)}</td>
+    <td>${
+      user.role === 'admin'
+        ? '<span class="muted small">Protected</span>'
+        : `<button class="btn btn-sm edit-workspace" type="button" data-account-id="${user.id}">Edit</button>`
+    }</td>
+  </tr>`;
+}
+
 /* ---------- Unified settings page ---------- */
 
 export async function renderSettings(root, query) {
@@ -114,6 +194,8 @@ async function renderSettingsTab(root, activeTab, flash = null) {
   const cache = parseSection(settingsText, 'cache');
   const auth = parseSection(settingsText, 'auth');
   const users = accountsData.users || [];
+  const services = accountsData.services || Object.keys(SERVICE_LABELS);
+  const workspaces = accountsData.workspaces || [];
   const signedIn = signedInUser();
   const apiKeys = auth.keys('api_keys');
   const dbPath = auth.str('database', 'auth.sqlite');
@@ -122,8 +204,8 @@ async function renderSettingsTab(root, activeTab, flash = null) {
     ['server', 'Server'],
     ['cache', 'Cache'],
     ['security', 'Security'],
-    ['accounts', 'Accounts'],
-    ['file', 'settings.toml'],
+    ['accounts', 'Users & Roles'],
+    ['access', 'Access'],
   ];
   if (!tabs.some(([id]) => id === activeTab)) activeTab = 'server';
 
@@ -170,9 +252,9 @@ async function renderSettingsTab(root, activeTab, flash = null) {
       <div class="two-col">
         <div class="panel">
           <h2>Authentication</h2>
-          <p class="muted">When enabled, the admin UI and <code>/api/*</code> require credentials, and workspace data requires credentials unless marked <code>[access] public = true</code>. <code>/health</code> stays open.</p>
+          <p class="muted">Sign-in is always required for the admin UI and <code>/api/*</code>. When authentication is enabled, workspace data also requires credentials unless marked <code>[access] public = true</code>. When disabled, data routes are open. <code>/health</code> stays open.</p>
           <form id="security-form" class="form-grid" novalidate>
-            <label class="field full checkbox"><input type="checkbox" name="enabled"${auth.bool('enabled') ? ' checked' : ''}><span>Require authentication</span></label>
+            <label class="field full checkbox"><input type="checkbox" name="enabled"${auth.bool('enabled') ? ' checked' : ''}><span>Require authentication for data</span></label>
             <label class="field full"><span>Shared username</span><input name="username" value="${esc(auth.str('username', 'admin'))}" required autocomplete="off"></label>
             <label class="field full"><span>Shared password</span><input name="password" type="password" value="${esc(auth.str('password'))}" autocomplete="new-password"><small>Stored in settings.toml as plain text — prefer local accounts or API keys. Leave empty to disable.</small></label>
             <label class="field full"><span>API keys</span><textarea name="api_keys" rows="3" spellcheck="false" placeholder="One key per line">${esc(apiKeys.join('\n'))}</textarea><small>Send as <code>X-API-Key</code> or <code>Authorization: Bearer &lt;key&gt;</code>.</small></label>
@@ -186,15 +268,14 @@ async function renderSettingsTab(root, activeTab, flash = null) {
           <div class="table-wrap">
             <table class="data-table">
               <tbody>
-                <tr><th scope="row">Status</th><td>${auth.bool('enabled') ? '<strong>Enabled</strong>' : '<span class="muted">Disabled — everything is open</span>'}</td></tr>
-                <tr><th scope="row">Admin &amp; API</th><td>${auth.bool('enabled') ? 'Protected' : 'Open'}</td></tr>
-                <tr><th scope="row">Private data</th><td>${auth.bool('enabled') ? 'Protected' : 'Open'}</td></tr>
+                <tr><th scope="row">Admin &amp; API</th><td>Always protected</td></tr>
+                <tr><th scope="row">Data routes</th><td>${auth.bool('enabled') ? 'Protected unless public' : 'Open while authentication is disabled'}</td></tr>
                 <tr><th scope="row">Local accounts</th><td>${users.length}</td></tr>
                 <tr><th scope="row">API keys</th><td>${apiKeys.filter((k) => k.trim()).length}</td></tr>
               </tbody>
             </table>
           </div>
-          <p class="muted small">Data access per workspace/layer is configured in each workspace and layer's <code>[access]</code> settings.</p>
+          <p class="muted small">Users are managed in <strong>Users &amp; Roles</strong>; service, workspace, and layer permissions are managed in <strong>Access</strong>. OGC clients can send HTTP Basic credentials from a local account or send an API key.</p>
         </div>
       </div>
     </section>
@@ -202,66 +283,115 @@ async function renderSettingsTab(root, activeTab, flash = null) {
     <section data-panel="accounts"${activeTab === 'accounts' ? '' : ' hidden'}>
       <div class="two-col">
         <div class="panel">
-          <h2>Create account</h2>
-          <p class="muted">Local accounts are stored hashed in <code>${esc(dbPath)}</code> and work with HTTP Basic auth.</p>
+          <h2>Create user</h2>
+          <p class="muted">Create a user here, then grant service and layer permissions in the <strong>Access</strong> tab.</p>
           <form id="account-create-form" class="form-grid" novalidate>
             <label class="field"><span>Username</span><input name="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9._-]+" placeholder="e.g. surveyor" autocomplete="off"><small>3–32 characters: letters, digits, dot, dash or underscore.</small></label>
             <label class="field"><span>Password</span><input name="password" type="password" required minlength="8" autocomplete="new-password"><small>At least 8 characters.</small></label>
             <label class="field"><span>Confirm password</span><input name="confirm" type="password" required minlength="8" autocomplete="new-password"></label>
-            <div class="field full form-actions"><button class="btn btn-primary" type="submit">Create account</button></div>
+            <div class="field full form-actions"><button class="btn btn-primary" type="submit">Create user</button></div>
           </form>
           <p class="form-error" id="account-create-error" role="alert"></p>
         </div>
         <div class="panel">
-          <h2>Sign in</h2>
-          <p class="muted">${
-            signedIn
-              ? `Currently signed in as <strong>${esc(signedIn)}</strong>.`
-              : 'No account is signed in. When authentication is enabled above, the browser prompts for credentials before the admin UI loads.'
-          }</p>
-          <form id="account-signin-form" class="form-grid" novalidate>
-            <label class="field"><span>Username</span><input name="username" required autocomplete="username" value="${esc(signedIn)}"></label>
-            <label class="field"><span>Password</span><input name="password" type="password" required autocomplete="current-password"></label>
+          <h2>Account</h2>
+          <p class="muted">${signedIn ? `Signed in as <strong>${esc(signedIn)}</strong>.` : 'Not signed in.'}</p>
+          <form id="account-password-form" class="form-grid" novalidate>
+            <label class="field"><span>Current password</span><input name="current_password" type="password" required autocomplete="current-password"></label>
+            <label class="field"><span>New password</span><input name="new_password" type="password" required minlength="8" autocomplete="new-password"></label>
             <div class="field full form-actions">
-              <button class="btn btn-primary" type="submit">Sign in</button>
-              <button class="btn" type="button" id="account-signout-btn"${signedIn ? '' : ' disabled'}>Sign out</button>
+              <button class="btn btn-primary" type="submit">Change password</button>
+              <button class="btn" type="button" id="account-signout-btn">Sign out</button>
             </div>
           </form>
-          <p class="form-error" id="account-signin-error" role="alert"></p>
+          <p class="form-error" id="account-password-error" role="alert"></p>
         </div>
       </div>
       <div class="panel">
-        <h2>Accounts</h2>
+        <h2>Users</h2>
         <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th scope="col">Username</th><th scope="col">Created</th></tr></thead>
+            <thead><tr><th scope="col">Username</th><th scope="col">Role</th><th scope="col">Created</th><th scope="col">Actions</th></tr></thead>
             <tbody>${
               users.length
                 ? users
                     .map(
-                      (user) =>
-                        `<tr><td><strong>${esc(user.username)}</strong></td><td class="mono">${esc(user.created_at)}</td></tr>`,
+                      (user) => `<tr>
+                        <td><strong>${esc(user.username)}</strong></td>
+                        <td><span class="badge${user.role === 'admin' ? '' : ' badge-neutral'}">${esc(user.role || 'user')}</span></td>
+                        <td class="mono">${esc(user.created_at)}</td>
+                        <td>${
+                          user.role === 'admin'
+                            ? '<span class="muted small">Protected</span>'
+                            : `<div class="cell-actions"><button class="btn btn-sm" type="button" data-open-access="${user.id}">Access</button><button class="btn btn-sm btn-ghost-danger delete-user" type="button" data-account-id="${user.id}" data-username="${esc(user.username)}">Delete</button></div>`
+                        }</td>
+                      </tr>`,
                     )
                     .join('')
-                : '<tr><td colspan="2" class="muted">No accounts yet.</td></tr>'
+                : '<tr><td colspan="4" class="muted">No accounts yet.</td></tr>'
             }</tbody>
           </table>
         </div>
       </div>
     </section>
 
-    <section data-panel="file"${activeTab === 'file' ? '' : ' hidden'}>
+    <section data-panel="access"${activeTab === 'access' ? '' : ' hidden'}>
       <div class="panel">
-        <h2>Raw settings.toml</h2>
-        <p class="muted">Edit the full settings file directly. Saving writes <code>settings.toml</code> and applies changes immediately; a <code>server.port</code> change takes effect after restart.</p>
-        <label class="field"><span>settings.toml</span><textarea id="settings-text" rows="14" spellcheck="false" aria-label="settings.toml contents">${esc(settingsText)}</textarea></label>
-        <p class="form-error" id="file-error" role="alert"></p>
-        <div class="form-actions">
-          <button class="btn btn-primary" id="file-save" type="button">Save settings</button>
-          <button class="btn" id="file-reset" type="button">Reset</button>
+        <h2>Service access</h2>
+        <p class="muted">Service levels are cumulative: read &lt; write &lt; delete. A user also needs workspace access below.</p>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th scope="col">User</th><th scope="col">Granted services</th><th scope="col">Action</th></tr></thead>
+            <tbody>${
+              users.length
+                ? users.map((user) => serviceAccessRow(user, services)).join('')
+                : '<tr><td colspan="3" class="muted">No accounts yet.</td></tr>'
+            }</tbody>
+          </table>
         </div>
       </div>
-    </section>`;
+      <div class="panel">
+        <h2>Workspace &amp; layer access</h2>
+        <p class="muted">Workspaces a user can see. Layers restrict access inside those workspaces; empty means all layers.</p>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th scope="col">User</th><th scope="col">Allowed workspaces &amp; layers</th><th scope="col">Action</th></tr></thead>
+            <tbody>${
+              users.length
+                ? users.map((user) => workspaceAccessRow(user)).join('')
+                : '<tr><td colspan="3" class="muted">No accounts yet.</td></tr>'
+            }</tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <dialog id="service-access-dialog" class="modal">
+      <form id="service-access-form">
+        <h2>Service access</h2>
+        <p id="service-access-user" class="muted"></p>
+        <div id="service-access-fields"></div>
+        <p class="form-error" id="service-access-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn" data-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save service access</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="workspace-access-dialog" class="modal wide">
+      <form id="workspace-access-form">
+        <h2>Workspace access</h2>
+        <p id="workspace-access-user" class="muted"></p>
+        <div id="workspace-access-fields"></div>
+        <p class="form-error" id="workspace-access-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn" data-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save workspace access</button>
+        </div>
+      </form>
+    </dialog>
+`;
 
   if (flash) showFlash(flash.type, flash.message);
 
@@ -273,6 +403,10 @@ async function renderSettingsTab(root, activeTab, flash = null) {
       for (const b of tabButtons) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
       for (const panel of panels) panel.hidden = panel.dataset.panel !== tab;
       state.dirty = false;
+      const url = new URL(location.href);
+      if (tab === 'server') url.searchParams.delete('tab');
+      else url.searchParams.set('tab', tab);
+      history.replaceState({}, '', url);
     });
   }
 
@@ -402,71 +536,141 @@ async function renderSettingsTab(root, activeTab, flash = null) {
     submit.disabled = true;
     try {
       const account = await api('/accounts', { method: 'POST', body: { username, password } });
-      await rerender('accounts', 'success', `Account ${account.username} created.`);
+      await rerender('accounts', 'success', `User ${account.username} created. Next: open the Access tab to grant service, workspace, and layer permissions.`);
     } catch (err) {
       createError.textContent = err.message;
       submit.disabled = false;
     }
   });
 
-  const signinForm = $('#account-signin-form');
-  const signinError = $('#account-signin-error');
-  signinForm.addEventListener('submit', async (e) => {
+  const userById = new Map(users.map((user) => [String(user.id), user]));
+  const serviceDialog = $('#service-access-dialog');
+  const serviceForm = $('#service-access-form');
+  const serviceFields = $('#service-access-fields');
+  const serviceDialogError = $('#service-access-error');
+  let serviceUserId = null;
+  for (const btn of root.querySelectorAll('.edit-service')) {
+    btn.addEventListener('click', () => {
+      const user = userById.get(btn.dataset.accountId);
+      if (!user) return;
+      serviceUserId = user.id;
+      $('#service-access-user').textContent = `Choose which services ${user.username} can use.`;
+      serviceFields.innerHTML = serviceSelects(services, user.permissions || {});
+      serviceDialogError.textContent = '';
+      serviceDialog.showModal();
+    });
+  }
+  serviceDialog.querySelector('[data-close]').addEventListener('click', () => serviceDialog.close());
+  serviceForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    signinError.textContent = '';
+    const permissions = {};
+    for (const service of services) {
+      const value = serviceForm.querySelector(`select[name="perm_${service}"]`)?.value || 'none';
+      if (value !== 'none') permissions[service] = value;
+    }
     try {
-      const result = await api('/accounts/login', {
+      await api(`/accounts/${serviceUserId}`, { method: 'PUT', body: { permissions } });
+      serviceDialog.close();
+      await rerender('access', 'success', 'Service access updated.');
+    } catch (err) {
+      serviceDialogError.textContent = err.message;
+    }
+  });
+
+  const workspaceDialog = $('#workspace-access-dialog');
+  const workspaceForm = $('#workspace-access-form');
+  const workspaceFields = $('#workspace-access-fields');
+  const workspaceDialogError = $('#workspace-access-error');
+  const wsNames = workspaces.map((ws) => ws.name);
+  const allLayers = workspaces.flatMap((ws) => (ws.layers || []).map((layer) => `${ws.name}/${layer}`));
+  let workspaceUserId = null;
+  for (const btn of root.querySelectorAll('.edit-workspace')) {
+    btn.addEventListener('click', () => {
+      const user = userById.get(btn.dataset.accountId);
+      if (!user) return;
+      workspaceUserId = user.id;
+      $('#workspace-access-user').textContent = `Choose which workspaces and layers ${user.username} can access.`;
+      workspaceFields.innerHTML = `<div class="form-grid">
+        <label class="field"><span>Workspaces</span>${multiSelect('workspaces', wsNames, user.workspaces || [], 'Workspaces')}<small>Ctrl/Cmd-click to select multiple. Empty means no workspace access.</small></label>
+        <label class="field"><span>Layers</span>${multiSelect('layers', allLayers, user.layers || [], 'Layers')}<small>Ctrl/Cmd-click to select multiple. Empty means every layer in the selected workspaces.</small></label>
+      </div>`;
+      workspaceDialogError.textContent = '';
+      workspaceDialog.showModal();
+    });
+  }
+  workspaceDialog.querySelector('[data-close]').addEventListener('click', () => workspaceDialog.close());
+  workspaceForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const selected = (name) =>
+      Array.from(workspaceForm.querySelector(`select[name="${name}"]`)?.selectedOptions || []).map((o) => o.value);
+    try {
+      await api(`/accounts/${workspaceUserId}`, {
+        method: 'PUT',
+        body: { workspaces: selected('workspaces'), layers: selected('layers') },
+      });
+      workspaceDialog.close();
+      await rerender('access', 'success', 'Workspace and layer access updated.');
+    } catch (err) {
+      workspaceDialogError.textContent = err.message;
+    }
+  });
+
+  for (const btn of root.querySelectorAll('.delete-user')) {
+    btn.addEventListener('click', async () => {
+      const name = btn.dataset.username;
+      const ok = await confirmDialog({
+        title: `Delete user "${name}"?`,
+        message: 'This removes the account and revokes its access immediately. This cannot be undone.',
+        okText: 'Delete user',
+      });
+      if (!ok) return;
+      btn.disabled = true;
+      try {
+        await api(`/accounts/${btn.dataset.accountId}`, { method: 'DELETE' });
+        await rerender('accounts', 'success', `User ${name} deleted.`);
+      } catch (err) {
+        showFlash('error', err.message);
+        btn.disabled = false;
+      }
+    });
+  }
+
+  for (const btn of root.querySelectorAll('[data-open-access]')) {
+    btn.addEventListener('click', () => {
+      const url = new URL(location.href);
+      url.searchParams.set('tab', 'access');
+      history.replaceState({}, '', url);
+      renderSettingsTab(root, 'access');
+    });
+  }
+
+  const passwordForm = $('#account-password-form');
+  const passwordError = $('#account-password-error');
+  passwordForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    passwordError.textContent = '';
+    try {
+      const result = await api('/accounts/password', {
         method: 'POST',
         body: {
-          username: signinForm.elements.username.value.trim(),
-          password: signinForm.elements.password.value,
+          current_password: passwordForm.elements.current_password.value,
+          new_password: passwordForm.elements.new_password.value,
         },
       });
-      applySignedInUser(result.username);
-      await rerender('accounts', 'success', `Signed in as ${result.username}.`);
+      if (result.token) setSessionToken(result.token);
+      await rerender('accounts', 'success', 'Password changed.');
     } catch (err) {
-      signinError.textContent = err.message;
+      passwordError.textContent = err.message;
     }
   });
   $('#account-signout-btn').addEventListener('click', async () => {
-    applySignedInUser('');
-    await rerender('accounts', 'success', 'Signed out.');
-  });
-
-  /* Raw file */
-  const textarea = $('#settings-text');
-  const fileError = $('#file-error');
-  const fileSave = $('#file-save');
-  const fileReset = $('#file-reset');
-  let savedText = settingsText;
-  textarea.addEventListener('input', () => {
-    state.dirty = textarea.value !== savedText;
-    fileError.textContent = '';
-  });
-  fileReset.addEventListener('click', () => {
-    textarea.value = savedText;
-    fileError.textContent = '';
-    state.dirty = false;
-  });
-  fileSave.addEventListener('click', async () => {
-    fileError.textContent = '';
-    fileSave.disabled = true;
     try {
-      const result = await putSettings(textarea.value);
-      savedText = textarea.value;
-      state.dirty = false;
-      await rerender(
-        'file',
-        result.restart_required ? 'warning' : 'success',
-        result.restart_required
-          ? 'settings.toml saved. Restart Hayaku to apply the new server.port.'
-          : result.changed
-            ? 'settings.toml saved and applied.'
-            : 'settings.toml saved.',
-      );
-    } catch (err) {
-      fileError.textContent = err.message;
-      fileSave.disabled = false;
+      await api('/accounts/logout', { method: 'POST' });
+    } finally {
+      setSessionToken('');
+      applySignedInUser('');
+      location.href = '/admin/';
     }
   });
+
 }

@@ -30,30 +30,42 @@ export async function renderLayers(root, query) {
     <dialog id="layer-dialog" class="modal wide">
       <form id="layer-form">
         <h2>Add layer</h2>
-        <p>Raster sources: GeoTIFF / COG (local path, URL, or uploaded). Vector sources: <code>.gpkg</code>, <code>.geojson</code>, <code>.shp</code>. Uploaded files are stored inside the workspace under <code>data/</code>.</p>
-        <div class="form-grid">
-          <label class="field"><span>Workspace</span><select name="workspace" required></select></label>
-          <label class="field"><span>Name</span><input name="name" required pattern="[A-Za-z0-9_-]+" placeholder="e.g. sentinel2" autocomplete="off"></label>
-          <label class="field full"><span>Source</span><input name="source" required placeholder="/data/eox.tif or https://… or /data/roads.gpkg" autocomplete="off"></label>
-          <label class="field"><span>CRS override (optional)</span><input name="epsg" type="number" min="1" max="65535" placeholder="e.g. 4326"><small>Only needed for vectors when the CRS cannot be detected.</small></label>
-          <div class="field"><span>Public access</span><label class="check-inline"><input type="checkbox" name="public_access"> Allow anonymous data requests</label><small>When auth is enabled, unchecked layers require credentials (workspace must also be public).</small></div>
-          <div class="field full">
-            <span>Upload data file (optional)</span>
-            <div class="upload-row">
-              <button type="button" class="btn" id="layer-upload-btn">Upload file(s)…</button>
-              <input type="file" id="layer-file" multiple hidden accept="${ACCEPT_UPLOAD}">
-              <span class="upload-status" id="layer-upload-status">GeoTIFF/COG (.tif, .tiff), GeoPackage, GeoJSON, Shapefile (.shp + .shx/.dbf/.prj)</span>
-            </div>
-            <ul class="upload-list" id="layer-upload-list" hidden></ul>
-          </div>
-          <div class="field full">
-            <span>Style (optional)</span>
-            ${styleEditorHtml({}, { idPrefix: 'new-style' })}
-            <small>Saved inline as <code>[layers.style]</code> in this workspace's <code>workspace.toml</code>.</small>
+        <p>Name it, point to the data. Everything else has a sensible default.</p>
+        <div class="form-section">
+          <div class="sec-label">Where it lives</div>
+          <div class="form-grid">
+            <label class="field"><span>Workspace</span><select name="workspace" required></select></label>
+            <label class="field"><span>Layer name</span><input name="name" required pattern="[A-Za-z0-9_-]+" placeholder="e.g. sentinel2" autocomplete="off"></label>
           </div>
         </div>
+        <div class="form-section">
+          <div class="sec-label">Upload the data</div>
+          <div class="form-grid">
+            <div class="field full">
+              <div class="upload-row">
+                <button type="button" class="btn" id="layer-upload-btn">Upload file(s)…</button>
+                <input type="file" id="layer-file" multiple hidden accept="${ACCEPT_UPLOAD}">
+                <span class="upload-status" id="layer-upload-status">GeoTIFF/COG (.tif, .tiff), GeoPackage, GeoJSON, Shapefile (.shp + .shx/.dbf/.prj)</span>
+              </div>
+              <ul class="upload-list" id="layer-upload-list" hidden></ul>
+            </div>
+          </div>
+        </div>
+        <details class="advanced">
+          <summary>Advanced options · CRS, access, style</summary>
+          <div class="form-grid">
+            <label class="field"><span>CRS override (optional)</span><input name="epsg" type="number" min="1" max="65535" placeholder="Auto-detect"><small>Only needed for vectors when the CRS cannot be detected.</small></label>
+            <div class="field"><span>Public access</span><label class="check-inline"><input type="checkbox" name="public_access"> Allow anonymous data requests</label><small>When auth is enabled, unchecked layers require credentials (workspace must also be public).</small></div>
+            <div class="field full">
+              <span>Style (optional)</span>
+              ${styleEditorHtml({}, { idPrefix: 'new-style' })}
+              <small>Saved inline as <code>[layers.style]</code> in this workspace's <code>workspace.toml</code>.</small>
+            </div>
+          </div>
+        </details>
         <p class="form-error" id="layer-error" role="alert"></p>
         <div class="dialog-actions">
+          <span class="dialog-note">Saved to this workspace's <code>workspace.toml</code></span>
           <button type="button" class="btn" data-close>Cancel</button>
           <button type="submit" class="btn btn-primary">Add layer</button>
         </div>
@@ -74,6 +86,7 @@ export async function renderLayers(root, query) {
   const styleHint = styleStatus.textContent;
   let allLayers = [];
   let table;
+  let uploadedSource = '';
 
   uploadBtn.addEventListener('click', () => {
     if (!form.elements.workspace.value) {
@@ -92,7 +105,7 @@ export async function renderLayers(root, query) {
     errorEl.textContent = '';
     try {
       const saved = await uploadFiles(ws, files);
-      form.elements.source.value = primaryUploadedPath(saved);
+      uploadedSource = primaryUploadedPath(saved);
       if (!form.elements.name.value.trim()) {
         const primary = saved.find((f) => f.name.toLowerCase().endsWith('.shp')) || saved[0];
         form.elements.name.value = fileStem(primary.name);
@@ -126,6 +139,7 @@ export async function renderLayers(root, query) {
     uploadStatus.textContent = uploadHint;
     uploadList.hidden = true;
     uploadList.innerHTML = '';
+    uploadedSource = '';
     fileInput.value = '';
     fillStyleEditor(styleEditor, {});
     styleStatus.textContent = styleHint;
@@ -138,11 +152,15 @@ export async function renderLayers(root, query) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     errorEl.textContent = '';
+    if (!uploadedSource) {
+      errorEl.textContent = 'Upload a data file first.';
+      return;
+    }
     const ws = form.elements.workspace.value;
     const epsgRaw = form.elements.epsg.value.trim();
     const body = {
       name: form.elements.name.value.trim(),
-      source: form.elements.source.value.trim(),
+      source: uploadedSource,
       access: { public: form.elements.public_access.checked },
     };
     if (epsgRaw) body.epsg = Number(epsgRaw);

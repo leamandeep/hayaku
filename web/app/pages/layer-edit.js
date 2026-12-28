@@ -293,6 +293,10 @@ export async function renderLayerEdit(root, ws, name, query) {
     }
     try {
       body.style = readStyleEditor(styleEditor);
+      const ramp = layer.style?.color_ramp;
+      if (ramp && ramp.length) {
+        body.style = { ...(body.style || {}), color_ramp: ramp };
+      }
     } catch (err) {
       errorEl.textContent = err.message;
       saveBtn.disabled = false;

@@ -4,7 +4,7 @@
 
 > Under development — APIs, config and UI may change.
 
-Hayaku is a lightweight, pure-Rust alternative to GeoServer. Each workspace is a folder with one `workspace.toml`, serving raster tiles, vector overlays and a small admin UI.
+Hayaku is a lightweight, pure-Rust alternative to GeoServer. Each workspace is a folder with one `workspace.toml`, serving raster tiles, vector overlays and a small admin UI with light/dark themes, local accounts and role-based access, and a GitHub release update alert.
 
 ![Hayaku admin — Welcome](docs/welcome.png)
 
@@ -12,7 +12,9 @@ Hayaku is a lightweight, pure-Rust alternative to GeoServer. Each workspace is a
 
 ![Hayaku vs GeoServer benchmark](docs/benchmark.svg)
 
-Same Docker host, same data, default settings. Hayaku wins on vector WFS (~74x lower p50), startup (~10x faster), memory (~4.2x less) and image size (~7.2x smaller). GeoServer is faster on raster WMS (61.6 vs 75.6 ms p50). Full method and tables: [`docs/benchmark-geoserver.md`](docs/benchmark-geoserver.md).
+Hayaku 0.2.0 vs GeoServer 2.27.0 — same Docker host, same data, default settings. Hayaku wins on vector WFS (~155x lower p50: 7.0 vs 1087.9 ms), startup (~15x faster: 0.56 vs 8.48 s), memory (~22x less: 31 vs 694 MiB) and image size (~7.6x smaller: 143 MB vs 1.09 GB). On raster WMS with 16 varied windows Hayaku is also slightly ahead (48.9 vs 57.3 ms p50), while GeoServer is faster on the repeated full-map case (32.9 vs 53.2 ms) and at high concurrency. Full method and tables: [`docs/benchmark-geoserver.md`](docs/benchmark-geoserver.md).
+
+Three-way benchmark vs GeoServer and TerraServe (0.2.0): TerraServe is fastest on uncached raster WMS and cold start; GeoServer on vector WMS; Hayaku on WFS, memory and footprint vs GeoServer. Tables and caveats: [`docs/benchmark-terraserve.md`](docs/benchmark-terraserve.md).
 
 ## Install
 
@@ -50,7 +52,7 @@ tar -xzf hayaku.tar.gz
 ./hayaku
 ```
 
-The first run creates `~/.hayaku` and starts the admin UI at <http://localhost:3000/admin>.
+The first run creates `~/.hayaku` and starts the admin UI at <http://localhost:3000/admin>. Default login is `admin` / `123456` — change it under Settings → Users & Roles after signing in.
 
 ## Run
 
@@ -74,7 +76,10 @@ hayaku --port 3000 D:\data\hayaku
   settings.toml          # server-wide settings (port, tile cache)
   demo/
     workspace.toml       # layers for this workspace
-    data/                # uploaded or bundled files (e.g. population_hex.tif)
+    data/                # uploaded or bundled files (rainfall.tif, india_roads.gpkg)
 ```
 
-The bundled demo workspace in this repo (`workspaces/demo`) includes `population_hex.tif`, a hexagonal population visualization derived from WorldPop 2020 data for Rwanda.
+The bundled demo workspace in this repo (`workspaces/demo`) ships two India layers:
+
+- `rainfall` — annual precipitation (mm/year) from [WorldClim 2.1](https://www.worldclim.org/) 10-minute data, clipped to India and resampled to 0.1°. Styled with a dark-to-light blue raster ramp in `workspace.toml`; the same style is available as SLD in [`docs/rainfall-blue.sld`](docs/rainfall-blue.sld). CC BY 4.0.
+- `highways` — major road network from [Natural Earth](https://www.naturalearthdata.com/) 1:10m roads, clipped and simplified to India as GeoPackage (public domain).

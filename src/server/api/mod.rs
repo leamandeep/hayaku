@@ -6,6 +6,7 @@ mod query;
 mod settings;
 mod status;
 mod style;
+mod update;
 mod upload;
 mod workspaces;
 
@@ -17,6 +18,7 @@ pub(crate) use logs::*;
 pub(crate) use settings::*;
 pub(crate) use status::*;
 pub(crate) use style::*;
+pub(crate) use update::*;
 pub(crate) use upload::*;
 pub(crate) use workspaces::*;
 pub use settings::reload_settings;
