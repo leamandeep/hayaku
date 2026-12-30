@@ -178,7 +178,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/workspaces/{ws}",
-            get(api::get_workspace).delete(api::delete_workspace),
+            get(api::get_workspace)
+                .put(api::update_workspace)
+                .delete(api::delete_workspace),
         )
         .route(
             "/api/workspaces/{ws}/config",

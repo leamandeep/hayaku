@@ -12,9 +12,14 @@ pub(crate) async fn landing(
     State(state): State<Arc<AppState>>,
     Path(ws): Path<String>,
 ) -> Response {
-    let exists = state.registry.read().await.contains_key(&ws);
-    if !exists {
-        return (StatusCode::NOT_FOUND, "unknown workspace").into_response();
+    {
+        let registry = state.registry.read().await;
+        let Some(workspace) = registry.get(&ws) else {
+            return (StatusCode::NOT_FOUND, "unknown workspace").into_response();
+        };
+        if !workspace.service_enabled("ogcapi") {
+            return (StatusCode::NOT_FOUND, "OGC API - Features is disabled for this workspace").into_response();
+        }
     }
     let base = format!("/ogc/{ws}");
     json_response(
@@ -38,6 +43,9 @@ pub(crate) async fn collections(
     let Some(workspace) = registry.get(&ws) else {
         return (StatusCode::NOT_FOUND, "unknown workspace").into_response();
     };
+    if !workspace.service_enabled("ogcapi") {
+        return (StatusCode::NOT_FOUND, "OGC API - Features is disabled for this workspace").into_response();
+    }
     let mut names: Vec<&String> = workspace.layers.keys().collect();
     names.sort();
     let mut collections = Vec::new();
@@ -66,6 +74,9 @@ pub(crate) async fn collection(
     let Some(workspace) = registry.get(&ws) else {
         return (StatusCode::NOT_FOUND, "unknown workspace").into_response();
     };
+    if !workspace.service_enabled("ogcapi") {
+        return (StatusCode::NOT_FOUND, "OGC API - Features is disabled for this workspace").into_response();
+    }
     let Some(layer) = workspace.layers.get(&layer_name) else {
         return (StatusCode::NOT_FOUND, "unknown collection").into_response();
     };
@@ -96,6 +107,9 @@ pub(crate) async fn items(
     let Some(workspace) = registry.get(&ws) else {
         return (StatusCode::NOT_FOUND, "unknown workspace").into_response();
     };
+    if !workspace.service_enabled("ogcapi") {
+        return (StatusCode::NOT_FOUND, "OGC API - Features is disabled for this workspace").into_response();
+    }
     let Some(layer) = workspace.layers.get(&layer_name) else {
         return (StatusCode::NOT_FOUND, "unknown collection").into_response();
     };

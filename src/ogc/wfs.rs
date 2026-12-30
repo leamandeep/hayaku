@@ -24,6 +24,9 @@ pub async fn handle(
             None => return exception(StatusCode::NOT_FOUND, "InvalidParameterValue", "unknown workspace"),
         }
     };
+    if !workspace.service_enabled("wfs") {
+        return exception(StatusCode::NOT_FOUND, "ServiceNotEnabled", "WFS is disabled for this workspace");
+    }
     match request.to_ascii_lowercase().as_str() {
         "getcapabilities" => capabilities(&ws, &workspace, &params),
         "describefeaturetype" => describe_feature_type(&ws, &workspace, &params),

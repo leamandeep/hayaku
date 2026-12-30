@@ -100,7 +100,7 @@ export async function renderWorkspaces(root) {
       {
         key: 'name',
         label: 'Name',
-        render: (r) => `<a href="${ADMIN}/data/layers?workspace=${encodeURIComponent(r.name)}" data-link><strong>${esc(r.name)}</strong></a>`,
+        render: (r) => `<a href="${ADMIN}/data/workspaces/${encodeURIComponent(r.name)}" data-link><strong>${esc(r.name)}</strong></a>`,
       },
       { key: 'layers', label: 'Layers', render: (r) => `${r.layers}` },
       { key: 'rasters', label: 'Rasters', render: (r) => `${r.rasters}` },
@@ -114,15 +114,12 @@ export async function renderWorkspaces(root) {
         className: 'actions-cell',
         render: (r) =>
           `<span class="cell-actions">
+            <a class="btn btn-sm" href="${ADMIN}/data/workspaces/${encodeURIComponent(r.name)}" data-link>Settings</a>
             <a class="btn btn-sm" href="/w/${encodeURIComponent(r.name)}/" target="_blank" rel="noopener">Map</a>
             <a class="btn btn-sm" href="${ADMIN}/data/layers?workspace=${encodeURIComponent(r.name)}" data-link>Layers</a>
-            <button class="btn btn-sm btn-ghost-danger" type="button" data-action="delete" data-key="${esc(r.name)}">Delete</button>
           </span>`,
       },
     ],
-    onAction: (action, row) => {
-      if (action === 'delete') deleteWorkspaces([row.name], table);
-    },
     onBulkDelete: deleteWorkspaces,
   });
   $('#ws-table-slot').appendChild(table.el);

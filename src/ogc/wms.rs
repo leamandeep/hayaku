@@ -28,6 +28,9 @@ pub async fn handle(
             None => return exception(StatusCode::NOT_FOUND, "InvalidParameterValue", "unknown workspace"),
         }
     };
+    if !workspace.service_enabled("wms") {
+        return exception(StatusCode::NOT_FOUND, "ServiceNotEnabled", "WMS is disabled for this workspace");
+    }
     match request.to_ascii_lowercase().as_str() {
         "getcapabilities" => capabilities(&ws, &workspace),
         "getmap" => get_map(&workspace, &params).await,

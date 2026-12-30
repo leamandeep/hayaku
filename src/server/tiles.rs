@@ -120,6 +120,9 @@ async fn render_cached_tile(
         let Some(ws) = registry.get(ws_name) else {
             return Err((StatusCode::NOT_FOUND, "unknown workspace".to_string()));
         };
+        if !ws.service_enabled("tiles") {
+            return Err((StatusCode::NOT_FOUND, "workspace is disabled".to_string()));
+        }
         ws.layers.get(layer_name).cloned()
     };
     let Some(layer) = layer else {

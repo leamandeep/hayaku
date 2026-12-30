@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::config::workspace::{self, CONFIG_FILE};
-use crate::config::Config;
+use crate::config::{Config, WorkspaceSettings};
 use super::super::AppState;
 use super::super::guard::CurrentUser;
 
@@ -48,7 +48,118 @@ pub(crate) async fn get_workspace(
         .filter(|layer| account.as_ref().is_none_or(|a| a.can_access_layer(&ws_name, layer)))
         .collect();
     layers.sort();
-    Json(json!({ "name": ws.name, "layers": layers })).into_response()
+    let mut settings = ws.config.workspace.clone();
+    if settings.namespace_uri.trim().is_empty() {
+        settings.namespace_uri = format!("http://{ws_name}");
+    }
+    Json(json!({ "name": ws.name, "layers": layers, "workspace": settings })).into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UpdateWorkspace {
+    name: String,
+    workspace: WorkspaceSettings,
+}
+
+pub(crate) async fn update_workspace(
+    State(state): State<Arc<AppState>>,
+    Path(ws_name): Path<String>,
+    Json(body): Json<UpdateWorkspace>,
+) -> Response {
+    if workspace::validate_name(&ws_name).is_err() || workspace::validate_name(&body.name).is_err() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "invalid workspace name: use letters, digits, '-' or '_'",
+        )
+            .into_response();
+    }
+    let existing = {
+        let registry = state.registry.read().await;
+        registry.get(&ws_name).cloned()
+    };
+    let Some(existing) = existing else {
+        return (StatusCode::NOT_FOUND, "unknown workspace").into_response();
+    };
+    let new_name = body.name.trim().to_string();
+    let old_dir = state.root.join(&ws_name);
+    let new_dir = state.root.join(&new_name);
+    let renamed = new_name != ws_name;
+    if renamed && new_dir.exists() {
+        return (StatusCode::CONFLICT, "workspace name already exists").into_response();
+    }
+    let mut cfg = existing.config.clone();
+    drop(existing);
+    let mut settings = body.workspace;
+    let namespace = settings.namespace_uri.trim().to_string();
+    settings.namespace_uri = if namespace.is_empty() { format!("http://{new_name}") } else { namespace };
+    cfg.workspace = settings;
+    let text = match cfg.to_text() {
+        Ok(text) => text,
+        Err(err) => return (StatusCode::BAD_REQUEST, format!("invalid config: {err}")).into_response(),
+    };
+    let ws_dir = if renamed {
+        if let Err(err) = copy_dir_all(&old_dir, &new_dir) {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
+        }
+        new_dir.clone()
+    } else {
+        old_dir.clone()
+    };
+    let ws = match workspace::build(&new_name, &ws_dir, text.clone()).await {
+        Ok(ws) => ws,
+        Err(err) => {
+            if renamed {
+                let _ = std::fs::remove_dir_all(&new_dir);
+            }
+            return (StatusCode::BAD_REQUEST, format!("cannot load layers: {err}")).into_response();
+        }
+    };
+    if let Err(err) = std::fs::write(ws_dir.join(CONFIG_FILE), &text) {
+        if renamed {
+            let _ = std::fs::remove_dir_all(&new_dir);
+        }
+        return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
+    }
+    let clear_default = cfg.workspace.default;
+    let others: Vec<String> = if clear_default {
+        let registry = state.registry.read().await;
+        registry
+            .iter()
+            .filter(|(name, other)| name.as_str() != ws_name && other.config.workspace.default)
+            .map(|(name, _)| name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for other in others {
+        let other_dir = state.root.join(&other);
+        let mut other_cfg = {
+            let registry = state.registry.read().await;
+            registry.get(&other).map(|ws| ws.config.clone())
+        };
+        let Some(other_cfg_ref) = other_cfg.as_mut() else { continue };
+        other_cfg_ref.workspace.default = false;
+        let Ok(other_text) = other_cfg_ref.to_text() else { continue };
+        let Ok(other_ws) = workspace::build(&other, &other_dir, other_text.clone()).await else { continue };
+        if std::fs::write(other_dir.join(CONFIG_FILE), &other_text).is_ok() {
+            state.registry.write().await.insert(other, Arc::new(other_ws));
+        }
+    }
+    {
+        let mut registry = state.registry.write().await;
+        if renamed {
+            registry.remove(&ws_name);
+        }
+        registry.insert(new_name.clone(), Arc::new(ws));
+    }
+    if renamed {
+        let _ = std::fs::remove_file(old_dir.join(CONFIG_FILE));
+        let _ = std::fs::remove_dir_all(&old_dir);
+    }
+    state.clear_cache();
+    tracing::info!(workspace = %new_name, previous = %ws_name, "workspace settings updated");
+    Json(json!({ "ok": true, "name": new_name })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -144,6 +255,21 @@ pub(crate) async fn put_config(
 }
 
 
+
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else if entry.file_type()?.is_file() {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
 
 pub(crate) async fn delete_workspace(
     State(state): State<Arc<AppState>>,

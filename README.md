@@ -83,3 +83,26 @@ The bundled demo workspace in this repo (`workspaces/demo`) ships two India laye
 
 - `rainfall` — annual precipitation (mm/year) from [WorldClim 2.1](https://www.worldclim.org/) 10-minute data, clipped to India and resampled to 0.1°. Styled with a dark-to-light blue raster ramp in `workspace.toml`; the same style is available as SLD in [`docs/rainfall-blue.sld`](docs/rainfall-blue.sld). CC BY 4.0.
 - `highways` — major road network from [Natural Earth](https://www.naturalearthdata.com/) 1:10m roads, clipped and simplified to India as GeoPackage (public domain).
+
+## Uninstall
+
+Stop Hayaku if it is running, then remove the binary and its data folder.
+
+**Windows (PowerShell)** — removes the install folder, its PATH entry, and `%USERPROFILE%\.hayaku`:
+
+```powershell
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\hayaku" -ErrorAction SilentlyContinue
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$cleaned = ($userPath -split ';' | Where-Object { $_ -and $_ -ne "$env:LOCALAPPDATA\hayaku" }) -join ';'
+[Environment]::SetEnvironmentVariable('Path', $cleaned, 'User')
+Remove-Item -Recurse -Force "$env:USERPROFILE\.hayaku" -ErrorAction SilentlyContinue
+```
+
+**Linux / macOS** — removes the binary from where you unpacked it and `~/.hayaku`:
+
+```bash
+rm -f ./hayaku
+rm -rf ~/.hayaku
+```
+
+If you installed the binary somewhere else (for example `/usr/local/bin/hayaku`), delete that file too.

@@ -162,14 +162,15 @@ impl RasterLayer {
         for tile in tiles {
             let array = tile.decode(&Default::default())?;
             let tile = normalize_tile(array, planar)?;
-            for px in tile.pixels.chunks_exact(3) {
+            for px in tile.pixels.chunks_exact(tile.bands) {
                 if self.nodata.is_some_and(|nd| {
                     let nd = nd as f32;
-                    (px[0] - nd).abs() < 1e-6 && (px[1] - nd).abs() < 1e-6 && (px[2] - nd).abs() < 1e-6
+                    px.iter().all(|v| (*v - nd).abs() < 1e-6)
                 }) {
                     continue;
                 }
-                for &v in px {
+                for c in 0..3 {
+                    let v = px[channel(px.len(), c)];
                     if v.is_finite() {
                         vmin = vmin.min(v);
                         vmax = vmax.max(v);
@@ -380,14 +381,15 @@ impl RasterLayer {
         } else {
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
             for tile in decoded.iter().flatten() {
-                for px in tile.pixels.chunks_exact(3) {
+                for px in tile.pixels.chunks_exact(tile.bands) {
                     if ifd_nodata.is_some_and(|nd| {
                         let nd = nd as f32;
-                        (px[0] - nd).abs() < 1e-6 && (px[1] - nd).abs() < 1e-6 && (px[2] - nd).abs() < 1e-6
+                        px.iter().all(|v| (*v - nd).abs() < 1e-6)
                     }) {
                         continue;
                     }
-                    for &v in px {
+                    for c in 0..3 {
+                        let v = px[channel(px.len(), c)];
                         if v.is_finite() {
                             lo = lo.min(v);
                             hi = hi.max(v);
@@ -435,11 +437,11 @@ impl RasterLayer {
                             if let Some(tile) = decoded[idx].as_ref() {
                                 let lx = ix as usize % tile_w;
                                 let ly = iy as usize % tile_h;
-                                let i = (ly * tile.width + lx) * 3;
-                                if i + 2 < tile.pixels.len() {
-                                    sum[0] += tile.pixels[i] as f64;
-                                    sum[1] += tile.pixels[i + 1] as f64;
-                                    sum[2] += tile.pixels[i + 2] as f64;
+                                let i = (ly * tile.width + lx) * tile.bands;
+                                if i + tile.bands <= tile.pixels.len() {
+                                    for c in 0..3 {
+                                        sum[c] += tile.pixels[i + channel(tile.bands, c)] as f64;
+                                    }
                                     count += 1;
                                 }
                             }
@@ -476,6 +478,175 @@ impl RasterLayer {
         });
         Ok(RgbaImage::from_raw(TILE_SIZE, TILE_SIZE, buf).expect("tile buffer has the right size"))
     }
+
+    /// Sample all source bands over a bbox in EPSG:4326 or EPSG:3857 (nearest neighbour).
+    pub async fn sample_bands(
+        &self,
+        bbox: [f64; 4],
+        out_epsg: u16,
+        width: u32,
+        height: u32,
+    ) -> Result<RawBands, BoxError> {
+        if width == 0 || height == 0 || width > 2048 || height > 2048 {
+            return Err("invalid WIDTH/HEIGHT".into());
+        }
+        if !bbox.iter().all(|v| v.is_finite()) || bbox[0] >= bbox[2] || bbox[1] >= bbox[3] {
+            return Err("invalid BBOX".into());
+        }
+        let out_w = width as usize;
+        let out_h = height as usize;
+        let count = out_w * out_h;
+        let mut src_pts = Vec::with_capacity(count);
+        for oy in 0..out_h {
+            let y = bbox[3] - (oy as f64 + 0.5) / out_h as f64 * (bbox[3] - bbox[1]);
+            for ox in 0..out_w {
+                let x = bbox[0] + (ox as f64 + 0.5) / out_w as f64 * (bbox[2] - bbox[0]);
+                src_pts.push(if out_epsg == 3857 { crate::crs::merc_to_lonlat(x, y) } else { (x, y) });
+            }
+        }
+        self.crs.from_lonlat_batch(&mut src_pts);
+        let base_coords: Vec<(f64, f64)> = src_pts
+            .iter()
+            .map(|&(sx, sy)| self.affine.inverse(sx, sy))
+            .collect();
+        let (mut min_bx, mut max_bx, mut min_by, mut max_by) =
+            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for &(bx, by) in &base_coords {
+            if bx.is_finite() && by.is_finite() {
+                min_bx = min_bx.min(bx);
+                max_bx = max_bx.max(bx);
+                min_by = min_by.min(by);
+                max_by = max_by.max(by);
+            }
+        }
+        let fill = self.nodata.unwrap_or(f64::NAN) as f32;
+        if min_bx > max_bx || min_by > max_by {
+            return Err("bbox does not overlap coverage".into());
+        }
+        let ifds: Vec<(usize, usize, usize)> = self
+            .tiff
+            .ifds()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ifd)| ifd.tile_width().map(|_| (i, ifd.image_width() as usize, ifd.image_height() as usize)))
+            .collect();
+        let span_x = (max_bx - min_bx).max(0.0);
+        let span_y = (max_by - min_by).max(0.0);
+        let frac = (span_x / self.base_w as f64).max(span_y / self.base_h as f64);
+        let desired_w = if frac > 0.0 { (width as f64 / frac).max(1.0) } else { self.base_w as f64 };
+        let (ifd_idx, ifd_w, ifd_h) = ifds
+            .iter()
+            .filter(|c| c.1 as f64 >= desired_w)
+            .min_by_key(|c| c.1)
+            .or_else(|| ifds.iter().max_by_key(|c| c.1))
+            .copied()
+            .ok_or("TIFF has no tiled IFD")?;
+        let ifd = &self.tiff.ifds()[ifd_idx];
+        let bands = ifd.samples_per_pixel().max(1) as usize;
+        let tile_w = ifd.tile_width().unwrap() as usize;
+        let tile_h = ifd.tile_height().unwrap_or(256) as usize;
+        let planar = ifd.planar_configuration() == PlanarConfiguration::Planar;
+        let scale_x = ifd_w as f64 / self.base_w as f64;
+        let scale_y = ifd_h as f64 / self.base_h as f64;
+        let (mut tx0, mut ty0, mut tx1, mut ty1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+        let mut any = false;
+        for &(bx, by) in &base_coords {
+            if !bx.is_finite() || !by.is_finite() {
+                continue;
+            }
+            let ix = bx * scale_x;
+            let iy = by * scale_y;
+            if ix < 0.0 || iy < 0.0 || ix >= ifd_w as f64 || iy >= ifd_h as f64 {
+                continue;
+            }
+            let x = ix.floor() as usize;
+            let y = iy.floor() as usize;
+            any = true;
+            tx0 = tx0.min(x / tile_w);
+            ty0 = ty0.min(y / tile_h);
+            tx1 = tx1.max(x / tile_w);
+            ty1 = ty1.max(y / tile_h);
+        }
+        let mut out = vec![fill; count * bands];
+        if !any {
+            return Ok(RawBands { width, height, bands, pixels: out, nodata: self.nodata });
+        }
+        let mut coords = Vec::new();
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                coords.push((tx, ty));
+            }
+        }
+        let grid_cols = tx1 - tx0 + 1;
+        let grid_rows = ty1 - ty0 + 1;
+        let mut decoded: Vec<Option<Arc<RawTile>>> = (0..grid_cols * grid_rows).map(|_| None).collect();
+        let mut missing = Vec::new();
+        {
+            let cache = self.tile_cache.lock().unwrap_or_else(|e| e.into_inner());
+            for &(tx, ty) in &coords {
+                let key = (ifd_idx as u32, tx as u32, ty as u32);
+                match cache.get(key) {
+                    Some(tile) => decoded[(ty - ty0) * grid_cols + (tx - tx0)] = Some(tile),
+                    None => missing.push((tx, ty)),
+                }
+            }
+        }
+        if !missing.is_empty() {
+            let tiles = ifd.fetch_tiles(&missing, self.reader.as_ref()).await?;
+            let mut fresh = Vec::with_capacity(tiles.len());
+            for tile in tiles {
+                let (tx, ty) = (tile.x(), tile.y());
+                let array = tile.decode(&Default::default())?;
+                let raw = Arc::new(normalize_tile(array, planar)?);
+                decoded[(ty - ty0) * grid_cols + (tx - tx0)] = Some(Arc::clone(&raw));
+                fresh.push(((ifd_idx as u32, tx as u32, ty as u32), raw));
+            }
+            let mut cache = self.tile_cache.lock().unwrap_or_else(|e| e.into_inner());
+            for (key, tile) in fresh {
+                cache.insert(key, tile);
+            }
+        }
+        for (i, &(bx, by)) in base_coords.iter().enumerate() {
+            if !bx.is_finite() || !by.is_finite() {
+                continue;
+            }
+            let ix = bx * scale_x;
+            let iy = by * scale_y;
+            if ix < 0.0 || iy < 0.0 || ix >= ifd_w as f64 || iy >= ifd_h as f64 {
+                continue;
+            }
+            let x = ix.floor() as usize;
+            let y = iy.floor() as usize;
+            let tx = x / tile_w;
+            let ty = y / tile_h;
+            let Some(tile) = decoded[(ty - ty0) * grid_cols + (tx - tx0)].as_ref() else {
+                continue;
+            };
+            let lx = x % tile_w;
+            let ly = y % tile_h;
+            let src = (ly * tile.width + lx) * tile.bands;
+            if src + tile.bands > tile.pixels.len() {
+                continue;
+            }
+            let dst = i * bands;
+            for b in 0..bands.min(tile.bands) {
+                out[dst + b] = tile.pixels[src + b];
+            }
+        }
+        Ok(RawBands { width, height, bands, pixels: out, nodata: self.nodata })
+    }
+}
+
+fn channel(bands: usize, c: usize) -> usize {
+    if bands <= 1 { 0 } else { c.min(bands - 1) }
+}
+
+pub(crate) struct RawBands {
+    pub width: u32,
+    pub height: u32,
+    pub bands: usize,
+    pub pixels: Vec<f32>,
+    pub nodata: Option<f64>,
 }
 
 fn ramp_color(ramp: &[(f32, [u8; 4])], value: f32) -> [u8; 4] {
@@ -569,6 +740,7 @@ fn affine_from(ifd: &async_tiff::ImageFileDirectory) -> Result<Affine, BoxError>
 
 pub(crate) struct RawTile {
     width: usize,
+    bands: usize,
     pixels: Vec<f32>,
 }
 
@@ -578,7 +750,7 @@ impl RawTile {
     }
 }
 
-/// Normalize a decoded tile into interleaved RGB f32.
+/// Normalize a decoded tile into interleaved f32, keeping every source band.
 fn normalize_tile(array: async_tiff::Array, planar: bool) -> Result<RawTile, BoxError> {
     let shape = array.shape();
     let values: Vec<f32> = match array.data() {
@@ -595,21 +767,20 @@ fn normalize_tile(array: async_tiff::Array, planar: bool) -> Result<RawTile, Box
         TypedArray::Float64(v) => v.iter().map(|&x| x as f32).collect(),
     };
     let (w, h, bands, planar) = if planar {
-        (shape[2], shape[1], shape[0], true)
+        (shape[2], shape[1], shape[0].max(1), true)
     } else {
-        (shape[1], shape[0], shape[2], false)
+        (shape[1], shape[0], shape[2].max(1), false)
     };
-    let mut pixels = Vec::with_capacity(w * h * 3);
+    let mut pixels = Vec::with_capacity(w * h * bands);
     for i in 0..w * h {
-        for c in 0..3 {
-            let band = if bands == 1 { 0 } else { c.min(bands - 1) };
+        for c in 0..bands {
             let v = if planar {
-                values[band * w * h + i]
+                values[c * w * h + i]
             } else {
-                values[i * bands + band]
+                values[i * bands + c]
             };
             pixels.push(v);
         }
     }
-    Ok(RawTile { width: w, pixels })
+    Ok(RawTile { width: w, bands, pixels })
 }

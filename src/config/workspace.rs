@@ -29,6 +29,12 @@ pub struct Workspace {
     pub roots: Vec<(String, Arc<Layer>)>,
 }
 
+impl Workspace {
+    pub fn service_enabled(&self, name: &str) -> bool {
+        self.config.workspace.service_enabled(name)
+    }
+}
+
 pub fn validate_name(name: &str) -> Result<(), BoxError> {
     if name.is_empty()
         || !name

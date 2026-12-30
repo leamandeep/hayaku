@@ -27,6 +27,9 @@ pub async fn handle(
             None => return exception(StatusCode::NOT_FOUND, "InvalidParameterValue", "unknown workspace"),
         }
     };
+    if !workspace.service_enabled("wmts") {
+        return exception(StatusCode::NOT_FOUND, "ServiceNotEnabled", "WMTS is disabled for this workspace");
+    }
     match request.to_ascii_lowercase().as_str() {
         "getcapabilities" => capabilities(&ws, &workspace),
         "gettile" => get_tile(&workspace, &params).await,
@@ -53,14 +56,17 @@ fn capabilities(ws: &str, workspace: &Workspace) -> Response {
         let scale = 559_082_264.7 / 2f64.powi(z as i32);
         let n = 1u32 << z;
         matrices.push_str(&format!(
-            "\n      <TileMatrix>\n        <ows:Identifier>{z}</ows:Identifier>\n        <ScaleDenominator>{scale:.6}</ScaleDenominator>\n        <TopLeftCorner>{half} {half}</TopLeftCorner>\n        <TileWidth>256</TileWidth>\n        <TileHeight>256</TileHeight>\n        <MatrixWidth>{n}</MatrixWidth>\n        <MatrixHeight>{n}</MatrixHeight>\n      </TileMatrix>",
-            half = WORLD / 2.0
+            "\n      <TileMatrix>\n        <ows:Identifier>{z}</ows:Identifier>\n        <ScaleDenominator>{scale:.6}</ScaleDenominator>\n        <TopLeftCorner>{neg_half} {half}</TopLeftCorner>\n        <TileWidth>256</TileWidth>\n        <TileHeight>256</TileHeight>\n        <MatrixWidth>{n}</MatrixWidth>\n        <MatrixHeight>{n}</MatrixHeight>\n      </TileMatrix>",
+            half = WORLD / 2.0,
+            neg_half = -(WORLD / 2.0),
         ));
     }
     let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Capabilities xmlns=\"http://www.opengis.net/wmts/1.0\" xmlns:ows=\"http://www.opengis.net/ows/1.1\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.0.0\">\n  <ows:ServiceIdentification>\n    <ows:Title>Hayaku WMTS — {ws_esc}</ows:Title>\n    <ows:ServiceType>OGC WMTS</ows:ServiceType>\n    <ows:ServiceTypeVersion>1.0.0</ows:ServiceTypeVersion>\n  </ows:ServiceIdentification>\n  <ows:OperationsMetadata>\n    <ows:Operation name=\"GetCapabilities\"><ows:DCP><ows:HTTP><ows:Get xlink:href=\"/ows/{ws}/wmts\"/></ows:HTTP></ows:DCP></ows:Operation>\n    <ows:Operation name=\"GetTile\"><ows:DCP><ows:HTTP><ows:Get xlink:href=\"/ows/{ws}/wmts\"/></ows:HTTP></ows:DCP></ows:Operation>\n  </ows:OperationsMetadata>\n  <Contents>{layers}\n    <TileMatrixSet>\n      <ows:Identifier>WebMercatorQuad</ows:Identifier>\n      <ows:SupportedCRS>urn:ogc:def:crs:EPSG::3857</ows:SupportedCRS>\n      <TileMatrixSetLimits/>{matrices}\n    </TileMatrixSet>\n  </Contents>\n  <ServiceMetadataURL xlink:href=\"/ows/{ws}/wmts?SERVICE=WMTS&amp;REQUEST=GetCapabilities\"/>\n</Capabilities>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Capabilities xmlns=\"http://www.opengis.net/wmts/1.0\" xmlns:ows=\"http://www.opengis.net/ows/1.1\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.0.0\">\n  <ows:ServiceIdentification>\n    <ows:Title>Hayaku WMTS — {ws_esc}</ows:Title>\n    <ows:ServiceType>OGC WMTS</ows:ServiceType>\n    <ows:ServiceTypeVersion>1.0.0</ows:ServiceTypeVersion>\n  </ows:ServiceIdentification>\n  <ows:OperationsMetadata>\n    <ows:Operation name=\"GetCapabilities\"><ows:DCP><ows:HTTP><ows:Get xlink:href=\"/ows/{ws}/wmts\"/></ows:HTTP></ows:DCP></ows:Operation>\n    <ows:Operation name=\"GetTile\"><ows:DCP><ows:HTTP><ows:Get xlink:href=\"/ows/{ws}/wmts\"/></ows:HTTP></ows:DCP></ows:Operation>\n  </ows:OperationsMetadata>\n  <Contents>{layers}\n    <TileMatrixSet>\n      <ows:Identifier>WebMercatorQuad</ows:Identifier>\n      <ows:SupportedCRS>urn:ogc:def:crs:EPSG::3857</ows:SupportedCRS>\n      <ows:BoundingBox crs=\"urn:ogc:def:crs:EPSG::3857\"><ows:LowerCorner>{neg_half} {neg_half}</ows:LowerCorner><ows:UpperCorner>{half} {half}</ows:UpperCorner></ows:BoundingBox>{matrices}\n    </TileMatrixSet>\n  </Contents>\n  <ServiceMetadataURL xlink:href=\"/ows/{ws}/wmts?SERVICE=WMTS&amp;REQUEST=GetCapabilities\"/>\n</Capabilities>\n",
         ws = xml_escape(ws),
         ws_esc = xml_escape(ws),
+        half = WORLD / 2.0,
+        neg_half = -(WORLD / 2.0),
     );
     xml_response(StatusCode::OK, "application/xml; charset=utf-8", xml)
 }

@@ -35,10 +35,97 @@ impl AccessConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default, skip_serializing_if = "WorkspaceSettings::is_default")]
+    pub workspace: WorkspaceSettings,
     #[serde(default, skip_serializing_if = "AccessConfig::is_default")]
     pub access: AccessConfig,
     #[serde(default)]
     pub layers: Vec<LayerConfig>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorkspaceSettings {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub namespace_uri: String,
+    pub default: bool,
+    pub isolated: bool,
+    pub enabled: bool,
+    pub services: ServiceSettings,
+}
+
+impl Default for WorkspaceSettings {
+    fn default() -> Self {
+        Self {
+            namespace_uri: String::new(),
+            default: false,
+            isolated: false,
+            enabled: true,
+            services: ServiceSettings::default(),
+        }
+    }
+}
+
+impl WorkspaceSettings {
+    pub fn is_default(&self) -> bool {
+        self.namespace_uri.is_empty()
+            && !self.default
+            && !self.isolated
+            && self.enabled
+            && self.services.is_default()
+    }
+
+    pub fn service_enabled(&self, name: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if name.eq_ignore_ascii_case("tiles") {
+            return true;
+        }
+        self.services.enabled(name)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServiceSettings {
+    #[serde(default = "default_true")]
+    pub wms: bool,
+    #[serde(default = "default_true")]
+    pub wfs: bool,
+    #[serde(default = "default_true")]
+    pub wcs: bool,
+    #[serde(default = "default_true")]
+    pub wmts: bool,
+    #[serde(default = "default_true")]
+    pub ogcapi: bool,
+}
+
+impl Default for ServiceSettings {
+    fn default() -> Self {
+        Self { wms: true, wfs: true, wcs: true, wmts: true, ogcapi: true }
+    }
+}
+
+impl ServiceSettings {
+    pub fn is_default(&self) -> bool {
+        self.wms && self.wfs && self.wcs && self.wmts && self.ogcapi
+    }
+
+    pub fn enabled(&self, name: &str) -> bool {
+        match name.to_ascii_lowercase().as_str() {
+            "wms" => self.wms,
+            "wfs" => self.wfs,
+            "wcs" => self.wcs,
+            "wmts" => self.wmts,
+            "ogcapi" | "ogc-api" | "features" => self.ogcapi,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

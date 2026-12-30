@@ -75,6 +75,33 @@ impl Crs {
         }
     }
 
+    /// Batch convert lon/lat degrees into this CRS; failed points become NaN.
+    pub fn from_lonlat_batch(&self, pts: &mut [(f64, f64)]) {
+        match self.epsg {
+            4326 => {}
+            3857 => {
+                for p in pts.iter_mut() {
+                    *p = lonlat_to_merc(p.0, p.1);
+                }
+            }
+            _ => {
+                let source_is_latlong = self.src.is_latlong();
+                let original = pts.to_vec();
+                if proj4rs::transform::transform(&self.wgs, &self.src, pts).is_err() {
+                    for (slot, orig) in pts.iter_mut().zip(original) {
+                        *slot = self
+                            .run(&self.wgs, &self.src, orig)
+                            .unwrap_or((f64::NAN, f64::NAN));
+                    }
+                } else if source_is_latlong {
+                    for p in pts.iter_mut() {
+                        *p = (p.0.to_degrees(), p.1.to_degrees());
+                    }
+                }
+            }
+        }
+    }
+
     pub fn to_lonlat(&self, x: f64, y: f64) -> Result<(f64, f64), BoxError> {
         match self.epsg {
             4326 => Ok((x, y)),

@@ -1,6 +1,6 @@
 [package]
 name = "hayaku"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 
@@ -24,6 +24,7 @@ toml = "1.2.3"
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
 url = "2.5.9"
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 lto = "fat"

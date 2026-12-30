@@ -34,6 +34,7 @@ Hayaku is a lightweight, pure-Rust-first alternative to GeoServer. This file map
   - [x] In-memory tile cache with `ETag`, `If-None-Match` → 304, `Cache-Control`, and bounded tile count.
   - [x] Disk tile cache (`tile-cache/` under the workspaces root, capped by `cache.disk_max_mb`).
   - [x] Seeding and truncating cache entries (`/api/cache`, `/api/cache/{ws}/{layer}`, `/api/cache/seed`).
+  - [x] Preview tile URLs versioned by config hash/timestamp so style edits appear immediately.
   - [ ] Custom gridsets.
   - [x] Disk quotas and eviction policies (`cache.disk_max_mb` oldest-file eviction).
 - **Raster/vector expansion:**
@@ -58,7 +59,7 @@ Hayaku is a lightweight, pure-Rust-first alternative to GeoServer. This file map
 - **Services:**
   - [x] WFS 2.0.0 KVP (GetCapabilities, DescribeFeatureType, GetFeature with GeoJSON/GML 3.2).
   - [ ] WFS-T (transactions / inserts / updates / deletes).
-  - [x] WCS 1.0.0 KVP (GetCapabilities, DescribeCoverage, GetCoverage PNG/JPEG for rasters; no GeoTIFF output).
+  - [x] WCS 1.0.0 KVP (GetCapabilities, DescribeCoverage, GetCoverage PNG/JPEG and raw multi-band Float32 GeoTIFF for rasters).
   - [x] WMTS 1.0.0 KVP (GetCapabilities, GetTile; `WebMercatorQuad` gridset).
   - [x] TMS service definition (`/tms/{ws}/{layer}/{z}/{x}/{y}.png|jpg`, flipped Y, shares XYZ cache).
   - [ ] Multi-dimensional WMTS.
@@ -72,7 +73,7 @@ Hayaku is a lightweight, pure-Rust-first alternative to GeoServer. This file map
   - [ ] Pregeneralized features.
 - **Outputs:**
   - [x] GeoJSON (OGC API Features and WFS `OUTPUTFORMAT=application/geo+json`).
-  - [ ] GeoTIFF / TIFF export.
+  - [x] GeoTIFF / TIFF export (WCS `FORMAT=GeoTIFF` / `image/tiff`, preserves source bands and nodata).
   - [ ] SVG.
   - [ ] PDF.
   - [x] CSV (WFS `OUTPUTFORMAT=csv` and OGC API Features `?f=csv`).
@@ -95,6 +96,9 @@ Hayaku is a lightweight, pure-Rust-first alternative to GeoServer. This file map
   - [ ] CSRF / brute-force protection.
   - [x] REST API for admin CRUD (workspaces, layers, settings, logs, uploads, SLD import/export).
   - [x] Monitoring / metrics (Prometheus text at `/metrics`).
+  - [x] Workspace settings (name, namespace URI, default/isolated, enabled, per-service toggles) in admin UI + API.
+  - [x] Workspace service enable/disable enforcement (WMS/WMTS/WFS/WCS/OGC API; disabled workspace blocks tiles).
+  - [x] ZIP upload extraction with per-file format/extension checks.
   - [ ] Bulk importer.
 
 ## Phase 4 — Heavy / Deferred (Only If Demanded)
@@ -131,12 +135,12 @@ Hayaku is a lightweight, pure-Rust-first alternative to GeoServer. This file map
 
 | GeoServer Section | Hayaku Placement |
 |---|---|
-| 1. Services | Phase 2 (OGC API - Features, WMS); Phase 3 (WFS/WCS/WMTS done, WFS-T/TMS/multi-dimensional/SLDService pending); Phase 4 (WPS/CSW) |
+| 1. Services | Phase 2 (OGC API - Features, WMS); Phase 3 (WFS/WCS/WMTS done, workspace service toggles done, WFS-T/multi-dimensional/SLDService pending); Phase 4 (WPS/CSW) |
 | 2. Vector Data Sources | Phase 1 (GeoPackage); Phase 3 (Shapefile done, cascading/views/mosaics pending); Phase 2/4 (PostGIS, rest) |
 | 3. Raster Data Sources | Phase 0–1 (GeoTIFF/COG); Phase 2–4 (codecs/mosaics/GDAL fallback) |
-| 4. Output Formats | Phase 1 (PNG/JPEG tiles); Phase 3 (GeoJSON + CSV done, other exports pending) |
+| 4. Output Formats | Phase 1 (PNG/JPEG tiles); Phase 3 (GeoJSON + CSV + GeoTIFF done, other exports pending) |
 | 5. Styling & Cartography | Phase 2 (simple styles/labels); Phase 3 (SLD subset done, full SLD/SE/transforms pending) |
-| 6. Tile Caching | Phase 2 (memory cache done; disk/quota/gridsets pending); Phase 3 (S3/blob stores) |
+| 6. Tile Caching | Phase 2 (memory + disk cache, quotas/eviction, seeding/truncation, style cache-busting done; custom gridsets pending); Phase 3 (S3/blob stores) |
 | 7. Security | Phase 2 (basic auth/rules done); Phase 3–4 (OIDC/LDAP/enterprise) |
 | 8. Administration | Phase 1 (TOML + preview); Phase 2 (REST admin API done; monitoring/limits partly done) |
 | 9. New in 3.0 | Borrow UX ideas (search, clean preview); skip Java/Tomcat/Jetty |

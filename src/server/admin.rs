@@ -14,6 +14,7 @@ const MODULES: &[(&str, &str)] = &[
     ("pages/about.js", include_str!("../../web/app/pages/about.js")),
     ("pages/placeholders.js", include_str!("../../web/app/pages/placeholders.js")),
     ("pages/workspaces.js", include_str!("../../web/app/pages/workspaces.js")),
+    ("pages/workspace-edit.js", include_str!("../../web/app/pages/workspace-edit.js")),
     ("pages/layers.js", include_str!("../../web/app/pages/layers.js")),
     ("pages/layer-edit.js", include_str!("../../web/app/pages/layer-edit.js")),
     ("pages/layer-groups.js", include_str!("../../web/app/pages/layer-groups.js")),

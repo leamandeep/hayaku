@@ -20,6 +20,7 @@ pub(super) async fn preview(State(state): State<Arc<AppState>>, Path(ws_name): P
         .join(",");
     let html = PREVIEW
         .replace("__WORKSPACE__", &ws.name)
+        .replace("__VERSION__", &ws.config_hash.to_string())
         .replace("__LAYERS__", &format!("[{js_layers}]"));
     Html(html).into_response()
 }
@@ -102,7 +103,7 @@ function buildTree(node) {
   }
   if (!node.children || node.children.length === 0) {
     const layer = new TileLayer({
-      source: new XYZ({ url: '/w/' + workspace + '/tiles/' + node.name + '/{z}/{x}/{y}.png', maxZoom: 22 }),
+      source: new XYZ({ url: '/w/' + workspace + '/tiles/' + node.name + '/{z}/{x}/{y}.png?v=__VERSION__', maxZoom: 22 }),
     });
     map.addLayer(layer);
     leafLayers[node.name] = layer;

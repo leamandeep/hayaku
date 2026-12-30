@@ -1,3 +1,4 @@
+use std::io::{Cursor, Read};
 use std::sync::Arc;
 
 use axum::extract::{Multipart, Path, State};
@@ -14,6 +15,26 @@ const UPLOAD_EXTENSIONS: &[&str] = &[
     "tif", "tiff", "gpkg", "geojson", "json", "shp", "shx", "dbf", "prj", "cpg", "qix", "sbn",
     "sbx",
 ];
+
+fn unique_target(data_dir: &std::path::Path, name: &str) -> (String, std::path::PathBuf) {
+    let target = data_dir.join(name);
+    if !target.exists() {
+        return (name.to_string(), target);
+    }
+    let (stem, ext) = name
+        .rsplit_once('.')
+        .map(|(s, e)| (s.to_string(), e.to_string()))
+        .unwrap_or_else(|| (name.to_string(), String::new()));
+    let mut n = 1;
+    loop {
+        let candidate = if ext.is_empty() { format!("{stem}-{n}") } else { format!("{stem}-{n}.{ext}") };
+        let path = data_dir.join(&candidate);
+        if !path.exists() {
+            return (candidate, path);
+        }
+        n += 1;
+    }
+}
 
 fn sanitize_filename(raw: &str) -> Option<String> {
     let name = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
@@ -75,34 +96,41 @@ pub(crate) async fn upload_files(
             .rsplit_once('.')
             .map(|(_, e)| e.to_ascii_lowercase())
             .unwrap_or_default();
+        if ext == "zip" {
+            let mut bytes = Vec::new();
+            let mut field = field;
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+                    Ok(None) => break,
+                    Err(err) => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            format!("upload interrupted: {err}"),
+                        )
+                            .into_response();
+                    }
+                }
+            }
+            match extract_zip(&data_dir, &bytes) {
+                Ok(files) => saved.extend(files),
+                Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+            }
+            continue;
+        }
         if !UPLOAD_EXTENSIONS.contains(&ext.as_str()) {
             return (
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "unsupported file extension .{ext}; supported: {}",
+                    "unsupported file extension .{ext}; supported: {}, zip",
                     UPLOAD_EXTENSIONS.join(", ")
                 ),
             )
                 .into_response();
         }
         // Avoid clobbering existing uploads: append a numeric suffix when needed.
-        let mut target = data_dir.join(&name);
-        if target.exists() {
-            let (stem, ext) = name
-                .rsplit_once('.')
-                .map(|(s, e)| (s.to_string(), e.to_string()))
-                .unwrap();
-            let mut n = 1;
-            loop {
-                let candidate = format!("{stem}-{n}.{ext}");
-                if !data_dir.join(&candidate).exists() {
-                    name = candidate;
-                    target = data_dir.join(&name);
-                    break;
-                }
-                n += 1;
-            }
-        }
+        let (unique_name, target) = unique_target(&data_dir, &name);
+        name = unique_name;
         let mut file = match tokio::fs::File::create(&target).await {
             Ok(file) => file,
             Err(err) => {
@@ -144,5 +172,52 @@ pub(crate) async fn upload_files(
     }
     tracing::info!(workspace = %ws_name, files = saved.len(), "files uploaded");
     Json(json!({ "files": saved })).into_response()
+}
+
+fn extract_zip(data_dir: &std::path::Path, bytes: &[u8]) -> Result<Vec<serde_json::Value>, String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|err| format!("invalid zip file: {err}"))?;
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    for i in 0..archive.len() {
+        let file = archive.by_index(i).map_err(|err| format!("cannot read zip entry: {err}"))?;
+        let raw = file.name().to_string();
+        if file.is_dir() || raw.ends_with('/') {
+            continue;
+        }
+        let normalized = raw.replace('\\', "/");
+        if normalized.starts_with("__MACOSX/") || normalized.split('/').any(|part| part == "__MACOSX") {
+            continue;
+        }
+        let Some(name) = sanitize_filename(&raw) else { continue };
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !UPLOAD_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(format!(
+                "zip contains unsupported file {name:?} (.{ext}); supported: {}",
+                UPLOAD_EXTENSIONS.join(", ")
+            ));
+        }
+        entries.push((i, name));
+    }
+    if entries.is_empty() {
+        return Err("zip contains no supported files".into());
+    }
+    let mut saved = Vec::new();
+    for (index, original) in entries {
+        let mut file = archive.by_index(index).map_err(|err| format!("cannot read zip entry: {err}"))?;
+        let (name, target) = unique_target(data_dir, &original);
+        let mut out = std::fs::File::create(&target).map_err(|err| format!("cannot write {name}: {err}"))?;
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).map_err(|err| format!("cannot decompress {original}: {err}"))?;
+        std::io::Write::write_all(&mut out, &content).map_err(|err| format!("cannot write {name}: {err}"))?;
+        saved.push(json!({
+            "name": name,
+            "path": format!("data/{name}"),
+            "size": content.len() as u64,
+        }));
+    }
+    Ok(saved)
 }
 

@@ -79,7 +79,7 @@ export async function renderPreview(root, query) {
     const layer = (layers || []).find((l) => l.workspace === ws && l.name === layerName);
     openLink.href = `/w/${encodeURIComponent(ws)}/`;
     openLink.classList.remove('hidden');
-    const url = `/w/${encodeURIComponent(ws)}/tiles/${encodeURIComponent(layerName)}/{z}/{x}/{y}.png`;
+    const url = `/w/${encodeURIComponent(ws)}/tiles/${encodeURIComponent(layerName)}/{z}/{x}/{y}.png?v=${Date.now()}`;
     const params = new URLSearchParams({ workspace: ws, layer: layerName });
     history.replaceState({}, '', `${ADMIN}/data/preview?${params.toString()}`);
 

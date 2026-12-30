@@ -70,8 +70,6 @@ async fn main() -> Result<(), BoxError> {
 
     if crate::config::demo::seed_if_empty(&root)? {
         tracing::info!(dir = %root.display(), "created bundled demo workspace");
-    } else if crate::config::demo::upgrade_legacy_demo(&root)? {
-        tracing::info!(dir = %root.display(), "upgraded bundled demo workspace to India sample data");
     }
 
     let mut initial = HashMap::new();

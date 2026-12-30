@@ -53,7 +53,7 @@ export function escapeHtmlEntities(s) {
   return esc(s);
 }
 
-export const ACCEPT_UPLOAD = '.tif,.tiff,.gpkg,.geojson,.json,.shp,.shx,.dbf,.prj,.cpg,.qix,.sbn,.sbx';
+export const ACCEPT_UPLOAD = '.tif,.tiff,.gpkg,.geojson,.json,.shp,.shx,.dbf,.prj,.cpg,.qix,.sbn,.sbx,.zip';
 
 export async function uploadFiles(ws, files) {
   const fd = new FormData();

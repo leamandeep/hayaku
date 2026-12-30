@@ -7,6 +7,7 @@ import { renderStatus } from './pages/status.js';
 import { renderAbout } from './pages/about.js';
 import { placeholderFor } from './pages/placeholders.js';
 import { renderWorkspaces } from './pages/workspaces.js';
+import { renderWorkspaceEdit } from './pages/workspace-edit.js';
 import { renderLayers } from './pages/layers.js';
 import { renderLayerEdit } from './pages/layer-edit.js';
 import { renderLayerGroups } from './pages/layer-groups.js';
@@ -73,7 +74,7 @@ export async function refreshSearchIndex() {
   try {
     const [wsRes, layers] = await Promise.all([api('/workspaces'), api('/layers')]);
     for (const ws of wsRes.workspaces || []) {
-      entries.push({ value: `Workspace: ${ws}`, path: '/data/workspaces' });
+      entries.push({ value: `Workspace: ${ws}`, path: `/data/workspaces/${encodeURIComponent(ws)}` });
     }
     for (const layer of layers || []) {
       entries.push({
@@ -233,8 +234,13 @@ async function renderRoute() {
     return;
   }
 
+  const workspaceMatch = path.match(/^\/data\/workspaces\/([^/]+)$/);
   const detailMatch = path.match(/^\/data\/layers\/([^/]+)\/([^/]+)$/);
   try {
+    if (workspaceMatch) {
+      await renderWorkspaceEdit(root, decodeURIComponent(workspaceMatch[1]));
+      return;
+    }
     if (detailMatch) {
       await renderLayerEdit(root, decodeURIComponent(detailMatch[1]), decodeURIComponent(detailMatch[2]), query);
       return;
